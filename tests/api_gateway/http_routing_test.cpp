@@ -45,6 +45,16 @@ int main() {
     assert(!routing::parse_target("/api/v1/%78", t));
     routing::Route unknown{10, routing::Method::Unknown, routing::Kind::Http, "/api/v1/test", 0};
     assert(!routing::valid_route(unknown));
+    routing::Route flexible{11, routing::Method::Get, routing::Kind::Http, "/api/v2/items", 0};
+    assert(routing::valid_route(flexible));
+    flexible.path = "/api/items";
+    assert(routing::valid_route(flexible));
+    flexible.path = "/api/{version}";
+    assert(routing::valid_route(flexible));
+    flexible.path = "/api";
+    assert(!routing::valid_route(flexible));
+    flexible.path = "/other/items";
+    assert(!routing::valid_route(flexible));
     unknown.method = static_cast<routing::Method>(255);
     assert(!routing::valid_route(unknown));
     // Registration is atomic at the per-controller and global boundaries.
@@ -82,13 +92,25 @@ int main() {
         {1, routing::Method::Get, routing::Kind::Http, "/api/v1/devices/current", 0},
         {2, routing::Method::Delete, routing::Kind::Http, "/api/v1/devices/{id}", 0}};
     assert(registry.add(1, 1, routes) == routing::Registry::AddResult::Ok);
+    routing::Route fallback{4, routing::Method::Get, routing::Kind::Http, "/", 0};
+    assert(registry.add(2, 2, std::span(&fallback, 1)) == routing::Registry::AddResult::Ok);
+    assert(registry.add(3, 3, std::span(&fallback, 1)) == routing::Registry::AddResult::Conflict);
+    assert(registry.match("/", routing::Method::Get, routing::Kind::Http).id == 4);
+    assert(registry.match("/api/missing", routing::Method::Get, routing::Kind::Http).id == 4);
+    assert(registry.match("/image.png", routing::Method::Get, routing::Kind::Http).id == 4);
+    assert(registry.match("/api/v1/devices/current", routing::Method::Get, routing::Kind::Http).id == 1);
+    assert(registry.match("/image.png", routing::Method::Post, routing::Kind::Http).result ==
+           routing::Registry::Match::Result::NotFound);
     auto m =
         registry.match("/api/v1/devices/current", routing::Method::Delete, routing::Kind::Http);
     assert(m.result == routing::Registry::Match::Result::MethodNotAllowed);
     assert(std::string_view(m.allow.data(), m.allow_size) == "GET");
     routing::Route conflict{3, routing::Method::Post, routing::Kind::Http, "/api/v1/devices/{name}",
                             1};
-    assert(registry.add(2, 2, std::span(&conflict, 1)) == routing::Registry::AddResult::Conflict);
+    assert(registry.add(3, 3, std::span(&conflict, 1)) == routing::Registry::AddResult::Conflict);
+    registry.remove(2);
+    assert(registry.match("/", routing::Method::Get, routing::Kind::Http).result ==
+           routing::Registry::Match::Result::NotFound);
     char output[1024];
     http::Response response{.status = 503, .request_id = "abc", .length = 0, .retry_after = true};
     auto n = http::serialize_headers(response, output);

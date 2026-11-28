@@ -110,9 +110,13 @@ bool valid_route(const Route &r) {
         (r.kind == Kind::WebSocket && r.method != Method::Get))
         return false;
     Parts p;
-    return split(r.path, p, true) && p.n >= 3 && p.p[0] == "api" && p.p[1] == "v1";
+    if (r.path == "/")
+        return r.kind == Kind::Http && r.method == Method::Get;
+    return split(r.path, p, true) && p.n >= 2 && p.p[0] == "api";
 }
 bool overlaps(std::string_view a, std::string_view b) {
+    if (a == "/" || b == "/")
+        return a == b;
     Parts x, y;
     if (!split(a, x, true) || !split(b, y, true) || x.n != y.n)
         return false;
@@ -134,6 +138,11 @@ Registry::AddResult Registry::add(std::uint64_t owner, std::uint64_t gen,
             if (rs[i].id == rs[j].id)
                 return AddResult::Invalid;
             if (rs[i].kind == rs[j].kind) {
+                if (rs[i].path == "/" || rs[j].path == "/") {
+                    if (rs[i].path == rs[j].path)
+                        return AddResult::Conflict;
+                    continue;
+                }
                 Parts a, b;
                 split(rs[i].path, a, true);
                 split(rs[j].path, b, true);
@@ -172,13 +181,15 @@ void Registry::remove(std::uint64_t owner) {
 Registry::Match Registry::match(std::string_view path, Method method, Kind kind) const {
     Parts target;
     Match out;
-    if (!split(path, target, false))
+    if (path != "/" && !split(path, target, false))
         return out;
     const Entry *winner = nullptr;
     Parts wp;
     for (std::size_t i = 0; i < count_; i++) {
         auto &e = entries_[i];
         if (e.kind != kind)
+            continue;
+        if (std::string_view(e.path.data(), e.size) == "/")
             continue;
         Parts p;
         split({e.path.data(), e.size}, p, true);
@@ -202,8 +213,21 @@ Registry::Match Registry::match(std::string_view path, Method method, Kind kind)
             wp = p;
         }
     }
-    if (!winner)
+    if (!winner) {
+        if (kind == Kind::Http && method == Method::Get)
+            for (std::size_t i = 0; i < count_; i++) {
+                auto &e = entries_[i];
+                if (e.kind == kind && std::string_view(e.path.data(), e.size) == "/") {
+                    out.result = Match::Result::Found;
+                    out.id = e.id;
+                    out.owner = e.owner;
+                    out.generation = e.generation;
+                    out.max_body = e.max_body;
+                    break;
+                }
+            }
         return out;
+    }
     out.result = Match::Result::MethodNotAllowed;
     constexpr Method sorted[] = {Method::Delete, Method::Get, Method::Patch, Method::Post,
                                  Method::Put};

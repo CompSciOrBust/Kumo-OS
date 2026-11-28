@@ -1,0 +1,40 @@
+DEVKITPRO ?= /opt/devkitpro
+TOOLCHAIN := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
+CXX := $(TOOLCHAIN)g++
+HORIZON_MODULE_KIND := program
+VARIANT ?= release
+ifeq ($(CLOUD_METADATA_TEST_HTTP),1)
+ifneq ($(VARIANT),testhttp)
+$(error CLOUD_METADATA_TEST_HTTP requires the testhttp variant)
+endif
+endif
+BUILD := build/native/$(VARIANT)
+OUT := out/nintendo_nx_arm64_armv8a/$(VARIANT)
+TARGET := $(OUT)/cloud_metadata
+ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
+CXXFLAGS := $(ARCH) -O2 -g -fPIE -ffunction-sections -fdata-sections -D__SWITCH__ -D_GNU_SOURCE -DCURL_STATICLIB $(if $(filter 1,$(CLOUD_METADATA_TEST_HTTP)),-DCLOUD_METADATA_TEST_HTTP,) -Iinclude -I../common/include -I$(DEVKITPRO)/libnx/include -I$(DEVKITPRO)/portlibs/switch/include -isystem ../../vendor/rapidjson/include -std=gnu++23 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wno-missing-field-initializers
+LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,now
+SOURCES := $(wildcard source/*.cpp)
+OBJECTS := $(patsubst source/%.cpp,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/object_server.o $(BUILD)/object_workers.o
+.PHONY: all clean
+all: $(TARGET).nso $(TARGET).npdm
+$(BUILD)/%.o: source/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(BUILD)/object_server.o: ../common/source/ipc/kumo_ipc_object_server.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(BUILD)/object_workers.o: ../common/source/ipc/kumo_ipc_object_workers.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(TARGET).elf: $(OBJECTS)
+	@mkdir -p $(OUT)
+	$(CXX) $(LDFLAGS) $(OBJECTS) -L$(DEVKITPRO)/libnx/lib -lnx -o $@
+$(TARGET).nso: $(TARGET).elf
+	$(DEVKITPRO)/tools/bin/elf2nso $< $@
+$(TARGET).npdm: cloud_metadata.json
+	@mkdir -p $(OUT)
+	$(DEVKITPRO)/tools/bin/npdmtool $< $@
+-include $(OBJECTS:.o=.d)
+clean:
+	rm -rf $(BUILD) $(OUT)

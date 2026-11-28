@@ -1,0 +1,10 @@
+HORIZON_MODULE_KIND := program
+.PHONY: all clean
+all:
+	$(MAKE) -C ../../bucket -f Makefile.native VARIANT=testhttp BUCKET_TEST_HTTP=1 TLS_BUILD=$(abspath ../../bucket/build/native/release/mbedtls-$(shell git -C ../../../vendor/mbedtls rev-parse --short HEAD))/ all
+	mkdir -p out/nintendo_nx_arm64_armv8a/release
+	cp ../../bucket/out/nintendo_nx_arm64_armv8a/testhttp/bucket.nso out/nintendo_nx_arm64_armv8a/release/bucket_test_svc.nso
+	cp ../../bucket/out/nintendo_nx_arm64_armv8a/testhttp/bucket.npdm out/nintendo_nx_arm64_armv8a/release/bucket_test_svc.npdm
+clean:
+	$(MAKE) -C ../../bucket -f Makefile.native VARIANT=testhttp clean
+	rm -rf out

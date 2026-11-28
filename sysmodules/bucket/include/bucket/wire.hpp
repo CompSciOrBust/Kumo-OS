@@ -1,0 +1,33 @@
+#pragma once
+
+#include <cstdint>
+#include <cstddef>
+
+namespace bucket::wire {
+struct Protocol {
+    static constexpr std::size_t WireBytes = 16;
+    std::uint32_t major, minor, max_block, max_key;
+};
+
+struct Reply {
+    static constexpr std::size_t WireBytes = 16;
+    std::uint32_t error, bytes_written, count, flags;
+};
+
+struct ReadOptions {
+    static constexpr std::size_t WireBytes = 24;
+    std::uint64_t offset, length;
+    std::uint32_t reserved, padding;
+};
+
+struct ListOptions {
+    static constexpr std::size_t WireBytes = 8;
+    std::uint32_t limit, reserved;
+};
+
+struct WriteOptions {
+    static constexpr std::size_t WireBytes = 16;
+    std::uint64_t size;
+    std::uint32_t condition, reserved;
+};
+} // namespace bucket::wire

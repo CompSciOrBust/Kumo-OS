@@ -1,0 +1,220 @@
+#include <bucket/client.hpp>
+#include <bucket/protocol.hpp>
+#include <cstdio>
+#include <cstring>
+extern "C" {
+u32 __nx_applet_type = AppletType_None;
+
+void __libnx_initheap() {
+    alignas(0x1000) static char heap[1024 * 1024];
+    extern char *fake_heap_start, *fake_heap_end;
+    fake_heap_start = heap;
+    fake_heap_end = heap + sizeof(heap);
+}
+
+void __appInit() {
+    if (R_FAILED(smInitialize()))
+        svcExitProcess();
+}
+
+void __appExit() {
+    smExit();
+}
+
+void __libnx_exit(int) {
+    svcExitProcess();
+}
+}
+
+void log(const char *s) {
+    svcOutputDebugString(s, std::strlen(s));
+}
+
+int main() {
+    Service root{}, store{};
+    unsigned failures = 0;
+    Result rc = 0;
+    for (unsigned i = 0; i < 120; ++i) {
+        rc = bucket::client::Connect(root);
+        if (R_SUCCEEDED(rc))
+            break;
+        svcSleepThread(250000000);
+    }
+    if (R_FAILED(rc)) {
+        log("[bucket_test] FAIL connect\n");
+        ++failures;
+    }
+    if (!failures) {
+        bucket::wire::Protocol protocol{};
+        rc = bucket::client::GetProtocol(root, protocol);
+        if (R_FAILED(rc) || protocol.major != 1 || protocol.max_block != bucket::MaxBlock) {
+            log("[bucket_test] FAIL protocol\n");
+            ++failures;
+        }
+        rc = bucket::client::OpenBucket(root, "test", 4, store);
+        if (R_FAILED(rc)) {
+            log("[bucket_test] FAIL open\n");
+            ++failures;
+        }
+        if (R_SUCCEEDED(rc)) {
+            bucket::wire::Reply result{};
+            char output[64]{};
+            bucket::wire::ListOptions invalid{0, 0};
+            rc = bucket::client::List(store, "", 0, "", 0, invalid, output, sizeof(output), result);
+            if (R_FAILED(rc) || result.error != static_cast<u32>(bucket::Error::InvalidArgument)) {
+                log("[bucket_test] FAIL list validation\n");
+                ++failures;
+            }
+            bucket::wire::WriteOptions too_large{bucket::MaxObjectBytes + 1, 0, 0};
+            Service stream{};
+            rc = bucket::client::BeginWrite(store, "object", 6, "", 0, "", 0, too_large, stream);
+            if (R_SUCCEEDED(rc)) {
+                log("[bucket_test] FAIL size validation\n");
+                serviceClose(&stream);
+                ++failures;
+            }
+            u64 nonce[2]{};
+            randomGet(nonce, sizeof(nonce));
+            char prefix[80], object_key[96], empty_key[96];
+            std::snprintf(prefix, sizeof(prefix), "codex-bucket-test/%016llx%016llx/",
+                          static_cast<unsigned long long>(nonce[0]),
+                          static_cast<unsigned long long>(nonce[1]));
+            log("[bucket_test] prefix=");
+            log(prefix);
+            log("\n");
+            std::snprintf(object_key, sizeof(object_key), "%sobject", prefix);
+            std::snprintf(empty_key, sizeof(empty_key), "%sempty", prefix);
+            constexpr size_t total = 300000;
+            static char block[32768];
+            static unsigned char metadata[2048];
+            for (size_t i = 0; i < sizeof(block); ++i)
+                block[i] = static_cast<char>(i % 251);
+            bucket::wire::WriteOptions options{total, 1, 0};
+            rc = bucket::client::BeginWrite(store, object_key, std::strlen(object_key), "text/plain", 10, "",
+                                            0, options, stream);
+            if (R_FAILED(rc)) {
+                log("[bucket_test] FAIL begin write\n");
+                ++failures;
+            }
+            if (R_SUCCEEDED(rc)) {
+                size_t sent = 0;
+                while (sent < total) {
+                    size_t n = total - sent < sizeof(block) ? total - sent : sizeof(block);
+                    rc = bucket::client::Write(stream, block, n, result);
+                    if (R_FAILED(rc) || result.error) {
+                        log("[bucket_test] FAIL write\n");
+                        ++failures;
+                        break;
+                    }
+                    sent += n;
+                }
+                rc = bucket::client::Commit(stream, metadata, sizeof(metadata), result);
+                if (R_FAILED(rc) || result.error) {
+                    log("[bucket_test] FAIL commit\n");
+                    ++failures;
+                }
+                serviceClose(&stream);
+            }
+            rc = bucket::client::Stat(store, object_key, std::strlen(object_key), metadata, sizeof(metadata),
+                                      result);
+            if (R_FAILED(rc) || result.error) {
+                log("[bucket_test] FAIL stat\n");
+                ++failures;
+            }
+            bucket::wire::ReadOptions read_options{0, UINT64_MAX, 0, 0};
+            rc = bucket::client::BeginRead(store, object_key, std::strlen(object_key), "", 0, read_options,
+                                           metadata, sizeof(metadata), result, stream);
+            if (R_FAILED(rc)) {
+                log("[bucket_test] FAIL begin read\n");
+                ++failures;
+            }
+            if (R_SUCCEEDED(rc)) {
+                size_t received = 0;
+                static char data[32768];
+                while (received < total) {
+                    rc = bucket::client::Read(stream, data, sizeof(data), result);
+                    if (R_FAILED(rc) || result.error || !result.bytes_written) {
+                        log("[bucket_test] FAIL read\n");
+                        ++failures;
+                        break;
+                    }
+                    for (size_t i = 0; i < result.bytes_written; ++i)
+                        if (data[i] != block[(received + i) % sizeof(block)]) {
+                            log("[bucket_test] FAIL data\n");
+                            ++failures;
+                            break;
+                        }
+                    received += result.bytes_written;
+                }
+                rc = bucket::client::Read(stream, data, sizeof(data), result);
+                if (R_FAILED(rc) || result.error || !(result.flags & 1)) {
+                    log("[bucket_test] FAIL eof\n");
+                    ++failures;
+                }
+                serviceClose(&stream);
+            }
+            bucket::wire::WriteOptions zero{0, 1, 0};
+            rc = bucket::client::BeginWrite(store, empty_key, std::strlen(empty_key), "", 0, "", 0, zero,
+                                            stream);
+            if (R_FAILED(rc)) {
+                log("[bucket_test] FAIL empty begin\n");
+                ++failures;
+            } else {
+                rc = bucket::client::Commit(stream, metadata, sizeof(metadata), result);
+                if (R_FAILED(rc) || result.error) {
+                    log("[bucket_test] FAIL empty commit\n");
+                    ++failures;
+                }
+                serviceClose(&stream);
+            }
+            rc = bucket::client::BeginWrite(store, empty_key, std::strlen(empty_key), "", 0, "", 0, zero,
+                                            stream);
+            if (R_FAILED(rc)) {
+                log("[bucket_test] FAIL duplicate begin\n");
+                ++failures;
+            } else {
+                rc = bucket::client::Commit(stream, metadata, sizeof(metadata), result);
+                if (R_FAILED(rc) || result.error != static_cast<u32>(bucket::Error::PreconditionFailed)) {
+                    log("[bucket_test] FAIL create condition\n");
+                    ++failures;
+                }
+                serviceClose(&stream);
+            }
+            rc = bucket::client::Delete(store, empty_key, std::strlen(empty_key), "", 0, result);
+            if (R_FAILED(rc) || result.error) {
+                log("[bucket_test] FAIL empty delete\n");
+                ++failures;
+            }
+            bucket::wire::ListOptions list_options{10, 0};
+            rc = bucket::client::List(store, prefix, std::strlen(prefix), "", 0, list_options, metadata,
+                                      sizeof(metadata), result);
+            if (R_FAILED(rc) || result.error || result.count != 1) {
+                log("[bucket_test] FAIL list\n");
+                ++failures;
+            }
+            rc = bucket::client::Delete(store, object_key, std::strlen(object_key), "999", 3, result);
+            if (R_FAILED(rc) || result.error != static_cast<u32>(bucket::Error::PreconditionFailed)) {
+                log("[bucket_test] FAIL condition\n");
+                ++failures;
+            }
+            rc = bucket::client::Delete(store, object_key, std::strlen(object_key), "", 0, result);
+            if (R_FAILED(rc) || result.error) {
+                log("[bucket_test] FAIL delete\n");
+                ++failures;
+            }
+            serviceClose(&store);
+        }
+        rc = bucket::client::OpenBucket(root, "missing", 7, store);
+        if (R_SUCCEEDED(rc)) {
+            log("[bucket_test] FAIL missing\n");
+            serviceClose(&store);
+            ++failures;
+        }
+        serviceClose(&root);
+    }
+    if (failures)
+        log("[bucket_test] COMPLETE failures=1\n");
+    else
+        log("[bucket_test] COMPLETE failures=0\n");
+    return failures ? 1 : 0;
+}

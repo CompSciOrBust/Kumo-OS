@@ -40,11 +40,18 @@ class Parser {
     void reset();
     ParseResult feed(std::span<const std::byte> input, std::size_t &consumed);
     ParseResult begin_body(std::size_t limit);
+    // Streaming emits decoded bytes into caller-owned storage and may stop
+    // before consuming input when that storage is full.
+    ParseResult begin_stream(std::uint64_t limit);
+    ParseResult feed_stream(std::span<const std::byte> input, std::size_t &consumed,
+                            std::span<std::byte> output, std::size_t &written);
     ParseResult eof() const;
     const Request &request() const { return request_; }
 
   private:
     ParseResult parse_headers();
+    ParseResult feed_impl(std::span<const std::byte>, std::size_t &, std::span<std::byte>, std::size_t &);
+    ParseResult begin(std::uint64_t limit, bool streaming);
     ParseResult fail(ParseResult r) {
         state_ = State::Failed;
         return result_ = r;
@@ -67,7 +74,8 @@ class Parser {
     std::array<char, HeaderLimit> headers_{};
     std::size_t header_size_{};
     std::array<std::byte, BodyLimit> body_{};
-    std::size_t body_size_{}, body_limit_{};
+    std::uint64_t body_size_{}, body_limit_{};
+    bool streaming_{};
     std::array<char, HeaderLimit> line_{};
     std::size_t line_size_{}, framing_bytes_{}, chunks_{};
     std::uint64_t remaining_{};

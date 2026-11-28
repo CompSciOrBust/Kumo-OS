@@ -62,18 +62,19 @@ void Client::Close() {
 Result Client::Register(std::span<const Route> routes) {
     if (routes.empty() || routes.size() > MaxRoutesPerController)
         return InvalidArgument;
-    std::array<std::byte, MaxRoutesPerController * 140> data{};
+    std::array<std::byte, MaxRoutesPerController * 144> data{};
     for (std::size_t i = 0; i < routes.size(); i++) {
         auto &r = routes[i];
         if (r.path.empty() || r.path.size() > 128)
             return InvalidArgument;
-        auto *p = data.data() + i * 140;
+        auto *p = data.data() + i * 144;
         put32(p, r.id);
         p[4] = std::byte(static_cast<std::uint8_t>(r.method));
         p[5] = std::byte(r.path.size());
         p[6] = std::byte(static_cast<std::uint8_t>(r.kind));
+        p[7] = std::byte(r.streaming ? 1 : 0);
         std::memcpy(p + 8, r.path.data(), r.path.size());
-        put32(p + 136, r.max_body);
+        put64(p + 136, r.max_body);
     }
     struct Input {
         std::uint16_t major, minor, count, reserved;
@@ -82,7 +83,7 @@ Result Client::Register(std::span<const Route> routes) {
     auto rc =
         serviceDispatchInOut(&service_, 1, in, generation_,
                              .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In},
-                             .buffers = {{data.data(), routes.size() * 140}}, .in_send_pid = true,
+                             .buffers = {{data.data(), routes.size() * 144}}, .in_send_pid = true,
                              .out_handle_attrs = {SfOutHandleAttr_HipcCopy}, .out_handles = &h);
     if (R_SUCCEEDED(rc))
         eventLoadRemote(&event_, h, false);
@@ -119,6 +120,23 @@ Result Client::Claim(std::span<std::byte> buffer, Request &r) {
         return InvalidArgument;
     return DecodeRequest(buffer.first(size), r);
 }
+Result Client::AbandonBody(std::uint64_t seq) {
+    Pair in{generation_, seq};
+    return serviceDispatchIn(&service_, 14, in, .in_send_pid = true);
+}
+Result Client::ReadBody(std::uint64_t seq, std::span<std::byte> buffer, std::size_t &size, bool &end) {
+    if (buffer.empty()) return InvalidArgument;
+    Pair in{generation_, seq};
+    struct { std::uint32_t size, end; } out{};
+    auto rc = serviceDispatchInOut(&service_, 13, in, out,
+        .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+        .buffers = {{buffer.data(), buffer.size()}}, .in_send_pid = true);
+    if (R_SUCCEEDED(rc)) {
+        if (out.size > buffer.size() || out.end > 1 || (out.end && out.size)) return InvalidArgument;
+        size = out.size; end = out.end != 0;
+    }
+    return rc;
+}
 Result Client::DecodeRequest(std::span<const std::byte> buffer, Request &r) {
     const auto size = buffer.size();
     if (size < 52)
@@ -134,6 +152,8 @@ Result Client::DecodeRequest(std::span<const std::byte> buffer, Request &r) {
     r.route_id = get32(p + 32);
     r.method = static_cast<Method>(std::to_integer<std::uint8_t>(p[36]));
     r.transport = std::to_integer<unsigned>(p[37]);
+    if (std::to_integer<unsigned>(p[38]) > 1 || p[39] != std::byte{}) return InvalidArgument;
+    r.streaming_body = p[38] != std::byte{};
     std::size_t pos = 52;
     auto text = [&](std::size_t n) {
         std::string_view s(reinterpret_cast<const char *>(p + pos), n);

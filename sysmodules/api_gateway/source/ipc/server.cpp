@@ -73,15 +73,15 @@ bool Dispatch(void *context, ConcurrentRequest &req, ConcurrentReply &reply) {
         reply.result = result(dispatch::Result::PermissionDenied);
         return true;
     }
-    const unsigned sizes[] = {0, 8, 8, 16, 16, 8, 16, 24, 24, 24, 16, 16, 24};
-    if (cmd > 12) {
+    const unsigned sizes[] = {0, 8, 8, 16, 16, 8, 16, 24, 24, 24, 16, 16, 24, 16, 16};
+    if (cmd > 14) {
         reply.result = MAKERESULT(Module_Kernel, KernelError_NotImplemented);
         return true;
     }
     if (req.input.data_size < sizes[cmd] || meta.num_data_words != (32 + sizes[cmd] + 3) / 4)
         return false;
     unsigned ins = (cmd == 1 || cmd == 3 || cmd == 8 || cmd == 9 || cmd == 10 || cmd == 11) ? 1 : 0;
-    unsigned outs = (cmd == 2 || cmd == 6) ? 1 : 0;
+    unsigned outs = (cmd == 2 || cmd == 6 || cmd == 13) ? 1 : 0;
     // Empty WebSocket message/reason has no descriptor.
     if ((cmd == 8 || cmd == 9) && meta.num_send_buffers == 0)
         ins = 0;
@@ -122,16 +122,16 @@ bool Dispatch(void *context, ConcurrentRequest &req, ConcurrentReply &reply) {
             break;
         }
         auto count = u16(p + 4);
-        if (u16(p + 6) || !count || count > MaxRoutesPerController || input.size() != count * 140u) {
+        if (u16(p + 6) || !count || count > MaxRoutesPerController || input.size() != count * 144u) {
             r = dispatch::Result::InvalidArgument;
             break;
         }
         std::array<routing::Route, MaxRoutesPerController> routes{};
         bool valid = true;
         for (unsigned i = 0; i < count; i++) {
-            auto *b = reinterpret_cast<const unsigned char *>(input.data() + i * 140);
+            auto *b = reinterpret_cast<const unsigned char *>(input.data() + i * 144);
             auto size = b[5];
-            if (!size || size > 128 || b[7]) {
+            if (!size || size > 128 || b[7] > 1) {
                 valid = false;
                 break;
             }
@@ -142,7 +142,7 @@ bool Dispatch(void *context, ConcurrentRequest &req, ConcurrentReply &reply) {
                          static_cast<routing::Method>(b[4]),
                          static_cast<routing::Kind>(b[6]),
                          {reinterpret_cast<const char *>(b + 8), size},
-                         u32(b + 136)};
+                         u64(b + 136), b[7] == 1};
         }
         if (!valid) {
             r = dispatch::Result::InvalidArgument;
@@ -227,6 +227,19 @@ bool Dispatch(void *context, ConcurrentRequest &req, ConcurrentReply &reply) {
     case 11:
         r = dispatch::WriteStream(c.id, pid, gen, u64(p + 8), now, input);
         break;
+    case 14:
+        r = dispatch::AbandonInput(c.id, pid, gen, u64(p + 8), now);
+        break;
+    case 13: {
+        bool end = false;
+        auto cr = dispatch::ReadInput(c.id, pid, gen, u64(p + 8), now, output, end);
+        r = cr.result;
+        if (r == dispatch::Result::Ok) {
+            struct { std::uint32_t size, end; } out{static_cast<std::uint32_t>(cr.bytes), end};
+            reply.Write(out);
+        }
+        break;
+    }
     case 12:
         if (u32(p + 20) || u32(p + 16) > 1)
             r = dispatch::Result::InvalidArgument;

@@ -52,6 +52,7 @@ Result Client::GetProtocol(std::uint16_t &major, std::uint16_t &minor) {
   minor = 0;
   return 0;
 }
+Result Client::AbandonBody(std::uint64_t) { return 0; }
 Result Client::Register(std::span<const Route> entries) {
   assert(entries.size() == 5);
   generation_ = 1;

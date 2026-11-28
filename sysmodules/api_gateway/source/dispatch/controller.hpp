@@ -27,6 +27,10 @@ struct ClaimResult {
 };
 ClaimResult Claim(std::uint64_t session, std::uint64_t pid, std::uint64_t generation, Tick now,
                   std::span<std::byte> output, bool websocket, Sequence excluded_channel = 0);
+ClaimResult ReadInput(std::uint64_t session, std::uint64_t pid, std::uint64_t generation,
+                      Sequence sequence, Tick now, std::span<std::byte> output, bool &end);
+Result AbandonInput(std::uint64_t session, std::uint64_t pid, std::uint64_t generation,
+                    Sequence sequence, Tick now);
 Result Complete(std::uint64_t session, std::uint64_t pid, std::uint64_t generation,
                 Sequence sequence, Tick now, std::span<const std::byte> envelope);
 Result CheckClaim(std::uint64_t session, std::uint64_t pid, std::uint64_t generation,

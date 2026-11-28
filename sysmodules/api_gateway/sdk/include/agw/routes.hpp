@@ -58,6 +58,16 @@ constexpr auto MakeRouteRegistry(RouteHandler<Context> first, Entries... rest) {
 #define AGW_PATCH(id, path, max_body, name) AGW_DETAIL_ROUTE(id, ::agw::Method::Patch, path, max_body, name)
 #define AGW_DELETE(id, path, name) AGW_DETAIL_ROUTE(id, ::agw::Method::Delete, path, 0, name)
 
+// Streaming request bodies are read through HttpContext::ReadBody.
+#define AGW_DETAIL_STREAM_ROUTE(id, method, path, max_body, name)                         \
+    void name(HandlerContext &context);                                                    \
+    constexpr ::agw::sdk::RouteHandler<HandlerContext> name##_route{                        \
+        {id, method, ::agw::sdk::RouteKind::Http, path, max_body, true}, &name};            \
+    void name(HandlerContext &context)
+#define AGW_POST_STREAM(id, path, max_body, name) AGW_DETAIL_STREAM_ROUTE(id, ::agw::Method::Post, path, max_body, name)
+#define AGW_PUT_STREAM(id, path, max_body, name) AGW_DETAIL_STREAM_ROUTE(id, ::agw::Method::Put, path, max_body, name)
+#define AGW_PATCH_STREAM(id, path, max_body, name) AGW_DETAIL_STREAM_ROUTE(id, ::agw::Method::Patch, path, max_body, name)
+
 // WebSocket events are dispatched through the runtime's shared callback.
 #define AGW_WEBSOCKET(id, path, name)                                                     \
     constexpr ::agw::sdk::RouteHandler<HandlerContext> name{                             \

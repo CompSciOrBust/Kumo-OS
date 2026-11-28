@@ -34,6 +34,7 @@ namespace agw::sdk {
 Result Client::Connect() { return 0; }
 void Client::Close() { generation_ = 0; }
 Result Client::GetProtocol(std::uint16_t &major, std::uint16_t &minor) { major = 1; minor = 0; return 0; }
+Result Client::AbandonBody(std::uint64_t) { return 0; }
 Result Client::Register(std::span<const Route>) { generation_ = 1; return ++registrations == 1 ? 0 : InvalidArgument; }
 Result Client::Claim(std::span<std::byte>, Request &) { return WouldBlock; }
 Result Client::ClaimWebSocket(std::span<std::byte>, WebSocketEvent &event, std::uint64_t excluded) {

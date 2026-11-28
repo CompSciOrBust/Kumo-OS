@@ -66,6 +66,7 @@ void Parser::reset() {
     result_ = ParseResult::NeedMore;
     header_size_ = body_size_ = body_limit_ = line_size_ = framing_bytes_ = chunks_ = 0;
     remaining_ = 0;
+    streaming_ = false;
     request_ = {};
 }
 ParseResult Parser::parse_headers() {
@@ -159,10 +160,13 @@ ParseResult Parser::parse_headers() {
     state_ = State::AwaitBody;
     return result_ = ParseResult::Headers;
 }
-ParseResult Parser::begin_body(std::size_t limit) {
+ParseResult Parser::begin_body(std::size_t limit) { return begin(std::min(limit, BodyLimit), false); }
+ParseResult Parser::begin_stream(std::uint64_t limit) { return begin(limit, true); }
+ParseResult Parser::begin(std::uint64_t limit, bool streaming) {
     if (state_ != State::AwaitBody)
         return result_;
-    body_limit_ = std::min(limit, BodyLimit);
+    body_limit_ = limit;
+    streaming_ = streaming;
     if (request_.framing == Framing::Length) {
         if (request_.content_length > body_limit_)
             return fail(ParseResult::BodyTooLarge);
@@ -171,13 +175,23 @@ ParseResult Parser::begin_body(std::size_t limit) {
     } else
         state_ = request_.framing == Framing::Chunked ? State::ChunkLine : State::Done;
     if (state_ == State::Done) {
-        request_.body = {body_.data(), body_size_};
+        request_.body = streaming_ ? std::span<const std::byte>{}
+                                   : std::span<const std::byte>{body_.data(), static_cast<std::size_t>(body_size_)};
         return result_ = ParseResult::Complete;
     }
     return result_ = ParseResult::NeedMore;
 }
 ParseResult Parser::feed(std::span<const std::byte> input, std::size_t &consumed) {
-    consumed = 0;
+    std::size_t written{};
+    return feed_impl(input, consumed, {}, written);
+}
+ParseResult Parser::feed_stream(std::span<const std::byte> input, std::size_t &consumed,
+                                std::span<std::byte> output, std::size_t &written) {
+    return feed_impl(input, consumed, output, written);
+}
+ParseResult Parser::feed_impl(std::span<const std::byte> input, std::size_t &consumed,
+                              std::span<std::byte> output, std::size_t &written) {
+    consumed = written = 0;
     if (state_ == State::AwaitBody || state_ == State::Done || state_ == State::Failed)
         return result_;
     while (consumed < input.size()) {
@@ -198,7 +212,14 @@ ParseResult Parser::feed(std::span<const std::byte> input, std::size_t &consumed
         if (state_ == State::Length || state_ == State::ChunkData) {
             auto n = std::min<std::size_t>(input.size() - consumed,
                                            static_cast<std::size_t>(remaining_));
-            std::copy_n(input.data() + consumed, n, body_.data() + body_size_);
+            if (streaming_) {
+                n = std::min(n, output.size() - written);
+                if (!n) break;
+                std::copy_n(input.data() + consumed, n, output.data() + written);
+                written += n;
+            } else {
+                std::copy_n(input.data() + consumed, n, body_.data() + body_size_);
+            }
             body_size_ += n;
             consumed += n;
             remaining_ -= n;
@@ -308,7 +329,8 @@ ParseResult Parser::feed(std::span<const std::byte> input, std::size_t &consumed
             }
         }
         if (state_ == State::Done) {
-            request_.body = {body_.data(), body_size_};
+            request_.body = streaming_ ? std::span<const std::byte>{}
+                                   : std::span<const std::byte>{body_.data(), static_cast<std::size_t>(body_size_)};
             return result_ = ParseResult::Complete;
         }
     }

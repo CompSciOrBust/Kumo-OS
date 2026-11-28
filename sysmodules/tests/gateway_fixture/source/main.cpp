@@ -1,6 +1,7 @@
 #include <agw/runtime.hpp>
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <switch.h>
 
 using namespace agw::sdk;
@@ -37,6 +38,31 @@ AGW_POST(2, "/api/v1/fixture/echo", 65536, Echo) {
     } else {
         context.Send(200, content_type, request.body);
     }
+}
+
+AGW_POST_STREAM(6, "/api/v1/fixture/upload", 2 * 1024 * 1024, Upload) {
+    std::string_view mode;
+    if (SingleHeader(context.request.Headers(), "x-fixture-mode", mode) && mode == "reject") {
+        if (R_SUCCEEDED(context.AbandonBody())) context.Send(403, "text/plain", "rejected");
+        return;
+    }
+    std::array<std::byte, 16 * 1024> block{};
+    std::uint64_t count = 0, sum = 0;
+    for (;;) {
+        std::size_t size = 0;
+        bool end = false;
+        const auto rc = context.ReadBody(block, size, end);
+        if (rc == WouldBlock) { svcSleepThread(RetryDelayNs); continue; }
+        if (R_FAILED(rc)) return;
+        if (end) break;
+        for (auto b : std::span(block).first(size)) sum += std::to_integer<unsigned>(b);
+        count += size;
+    }
+    char result[80];
+    const auto length = std::snprintf(result, sizeof(result), "%llu %llu",
+                                      static_cast<unsigned long long>(count),
+                                      static_cast<unsigned long long>(sum));
+    if (length > 0) context.Send(200, "text/plain", std::string_view(result, length));
 }
 
 // Both download endpoints generate the same predictable bytes. The smoke test
@@ -120,7 +146,7 @@ void OnWebSocket(WebSocketContext &context) {
 // WebSocket events are handled separately from HTTP requests.
 AGW_WEBSOCKET(5, "/api/v1/fixture/ws", WebSocketRoute);
 constexpr auto Routes = MakeRouteRegistry(GetFixture_route, Echo_route, Download_route,
-                                          DownloadChunked_route, WebSocketRoute);
+                                          DownloadChunked_route, WebSocketRoute, Upload_route);
 
 // The runtime owns the worker buffers, so keep it in static storage.
 auto fixture_runtime = MakeRuntime(Routes, OnWebSocket);

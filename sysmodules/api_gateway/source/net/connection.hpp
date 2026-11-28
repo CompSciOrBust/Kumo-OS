@@ -98,6 +98,7 @@ private:
     std::size_t input_offset_{}, input_size_{}, header_size_{}, progress_{}, body_size_{}, discard_left_{};
     short interest_{};
     bool submitted_{}, parked_{}, stream_committed_{}, stream_chunked_{}, stream_final_{}, completed_{};
+    bool input_stream_{}, input_blocked_{};
     WebSocket* websocket_{};
 };
 

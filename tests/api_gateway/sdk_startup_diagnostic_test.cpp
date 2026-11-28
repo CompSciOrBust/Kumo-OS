@@ -35,6 +35,7 @@ Result Client::GetProtocol(std::uint16_t &major, std::uint16_t &minor) {
   minor = mode == Mode::Mismatch ? 7 : 0;
   return 0;
 }
+Result Client::AbandonBody(std::uint64_t) { return 0; }
 Result Client::Register(std::span<const Route>) {
   if (mode == Mode::RegisterFailure && connects == 1) return failure;
   generation_ = 1; return 0;

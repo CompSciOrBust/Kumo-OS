@@ -27,7 +27,8 @@ struct Route {
     Method method;
     RouteKind kind;
     std::string_view path;
-    std::uint32_t max_body;
+    std::uint64_t max_body;
+    bool streaming{};
 };
 struct Request {
     std::uint64_t sequence, deadline;
@@ -40,6 +41,7 @@ struct Request {
     std::size_t header_count{};
     std::span<const Header> Headers() const { return std::span(headers).first(header_count); }
     std::span<const std::byte> body;
+    bool streaming_body{};
 };
 struct WebSocketEvent {
     std::uint64_t channel;
@@ -75,6 +77,8 @@ class Client {
     Result BeginStream(std::uint64_t sequence, std::uint16_t status, std::span<const Header> headers,
                        std::uint64_t length, bool chunked);
     Result CheckClaim(std::uint64_t sequence, bool &cancelled);
+    Result ReadBody(std::uint64_t sequence, std::span<std::byte> buffer, std::size_t &size, bool &end);
+    Result AbandonBody(std::uint64_t sequence);
     Result BeginStream(std::uint64_t sequence, std::uint16_t status, std::string_view type,
                        std::uint64_t length, bool chunked, std::string_view filename = {});
     Result WriteStream(std::uint64_t sequence, std::span<const std::byte> block);

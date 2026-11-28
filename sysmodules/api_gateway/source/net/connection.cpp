@@ -96,6 +96,7 @@ bool Connection::Start(Slot slot, int fd, const http::Listener& listener, tls::C
     initial_deadline_ = After(now, 20);
     deadline_ = After(now, 3);
     submitted_ = parked_ = stream_committed_ = completed_ = false;
+    input_stream_ = input_blocked_ = false;
     received_ = sent_ = status_ = 0;
     method_ = {};
     match_ = {};
@@ -121,7 +122,7 @@ short Connection::Interest() const {
 
 bool Connection::Immediate() const {
     if (phase_ == Phase::Input || phase_ == Phase::Discard)
-        return input_offset_ < input_size_ || transport_.BufferedInput();
+        return !input_blocked_ && (input_offset_ < input_size_ || transport_.BufferedInput());
     if (phase_ == Phase::WebSocket && websocket_->read_interest != 0 &&
         !transport_.PendingWrite())
         return input_offset_ < input_size_ || transport_.BufferedInput();
@@ -197,6 +198,23 @@ void Connection::Step(Tick now, short ready, std::span<WebSocket> web_sockets) {
 }
 
 void Connection::ReadRequest(Tick now, short ready, std::span<WebSocket> web_sockets) {
+    if (input_stream_ && submitted_) {
+        const auto reply = dispatch::Poll(slot_, sequence_, now);
+        if (reply.state != dispatch::ReplyState::Pending) { ReadReply(now); return; }
+        const auto capacity = dispatch::InputCapacity(slot_, sequence_);
+        if (capacity == dispatch::InputState::Gone) { Error(now, 503, "controller_unavailable"); return; }
+        if (capacity == dispatch::InputState::Abandoned) {
+            phase_ = Phase::Waiting; interest_ = 0; ReadReply(now); return;
+        }
+        const bool blocked = capacity == dispatch::InputState::Full;
+        if (blocked != input_blocked_) {
+            input_blocked_ = blocked;
+            deadline_ = After(now, 10);
+            interest_ = blocked ? 0 : POLLIN;
+        }
+        if (now >= deadline_) { Error(now, 408, "request_timeout"); return; }
+        if (blocked) return;
+    }
     if (now >= std::min(deadline_, initial_deadline_)) {
         Error(now, 408, "request_timeout");
         return;
@@ -218,18 +236,44 @@ void Connection::ReadRequest(Tick now, short ready, std::span<WebSocket> web_soc
         input_size_ = result.bytes;
         received_ += result.bytes;
     }
+    std::array<std::byte, IoBudget> decoded{};
     while (input_offset_ < input_size_ && phase_ == Phase::Input) {
         std::size_t consumed{};
-        auto result = parser_.feed(std::span(input_).subspan(input_offset_, input_size_ - input_offset_), consumed);
+        std::size_t produced{};
+        auto bytes = std::span(input_).subspan(input_offset_, input_size_ - input_offset_);
+        auto result = input_stream_ ? parser_.feed_stream(bytes, consumed, decoded, produced)
+                                    : parser_.feed(bytes, consumed);
         input_offset_ += consumed;
+        if (input_stream_ && consumed) deadline_ = After(now, 10);
         if (result == ParseResult::Headers) {
             if (!Preflight(now)) return;
-            result = parser_.begin_body(match_.max_body);
-            deadline_ = After(now, 5);
+            input_stream_ = match_.streaming;
+            result = input_stream_ ? parser_.begin_stream(match_.max_body) : parser_.begin_body(match_.max_body);
+            deadline_ = After(now, input_stream_ ? 10 : 5);
+            if (input_stream_ && (result == ParseResult::NeedMore || result == ParseResult::Complete)) {
+                Submit(now, web_sockets);
+                if (!submitted_) return;
+                initial_deadline_ = UINT64_MAX;
+                phase_ = Phase::Input;
+                interest_ = POLLIN;
+            }
+        }
+        if (input_stream_ && (produced || result == ParseResult::Complete)) {
+            if (!dispatch::PushInput(slot_, sequence_, std::span(decoded).first(produced),
+                                     result == ParseResult::Complete, now)) {
+                if (dispatch::InputCapacity(slot_, sequence_) == dispatch::InputState::Abandoned) {
+                    phase_ = Phase::Waiting; interest_ = 0; ReadReply(now); return;
+                }
+                Error(now, 503, "controller_unavailable"); return;
+            }
         }
         if (result == ParseResult::Complete) {
-            Submit(now, web_sockets);
+            if (input_stream_) { phase_ = Phase::Waiting; interest_ = 0; }
+            else Submit(now, web_sockets);
             return;
+        }
+        if (input_stream_ && produced && dispatch::InputCapacity(slot_, sequence_) == dispatch::InputState::Full) {
+            input_blocked_ = true; deadline_ = After(now, 10); interest_ = 0; return;
         }
         if (result != ParseResult::NeedMore) {
             ParserError(now, result);
@@ -432,6 +476,11 @@ void Connection::PrepareReply(Tick now, const http::Response& response, Response
 }
 
 void Connection::Error(Tick now, unsigned status, const char* code, bool retry, std::string_view allow) {
+    if (input_stream_ && submitted_ && phase_ == Phase::Input &&
+        !dispatch::CancelInput(slot_, sequence_)) {
+        ReadReply(now);
+        return;
+    }
     const auto title = http::reason_phrase(status);
     const auto length = std::snprintf(reinterpret_cast<char*>(response_.data()), response_.size(),
         "{\"type\":\"about:blank\",\"title\":\"%.*s\",\"status\":%u,\"code\":\"%s\",\"request_id\":\"%s\"}",

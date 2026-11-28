@@ -45,6 +45,7 @@ Result Client::Connect() {
 }
 void Client::Close() { generation_ = 0; closed = true; }
 Result Client::GetProtocol(std::uint16_t &major, std::uint16_t &minor) { major = 1; minor = 0; return 0; }
+Result Client::AbandonBody(std::uint64_t) { return 0; }
 Result Client::Register(std::span<const Route>) { ++registrations; generation_ = 1; return 0; }
 Result Client::Claim(std::span<std::byte>, Request &request) {
   if (mode == Mode::ClaimInFlight && !http_claimed) {

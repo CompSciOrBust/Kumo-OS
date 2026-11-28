@@ -64,6 +64,13 @@ struct Reply {
 // Request::response storage and stay valid until Detach.
 Reply Poll(Slot slot, Sequence sequence, Tick now);
 
+// Request stream blocks are copied into gateway-owned bounded storage.
+enum class InputState { Ready, Full, Abandoned, Gone };
+InputState InputCapacity(Slot slot, Sequence sequence);
+// False means a controller response already won the terminal-state race.
+bool CancelInput(Slot slot, Sequence sequence);
+bool PushInput(Slot slot, Sequence sequence, std::span<const std::byte> bytes, bool end, Tick now);
+
 enum class BlockState { Wait, Data, End, Aborted };
 struct Block { BlockState state{}; std::size_t size{}; };
 

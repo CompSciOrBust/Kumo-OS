@@ -48,6 +48,10 @@ host-test:
 		source/routing/routing.cpp source/websocket/websocket.cpp -o build/host/mailbox
 	build/host/mailbox
 	$(CXX) -std=c++23 -Wall -Wextra -Werror -Isdk/include -fsanitize=address,undefined -pthread \
+		../../tests/api_gateway/request_stream_test.cpp source/dispatch/mailbox.cpp source/http/http.cpp \
+		source/routing/routing.cpp source/websocket/websocket.cpp -o build/host/request-stream
+	build/host/request-stream
+	$(CXX) -std=c++23 -Wall -Wextra -Werror -Isdk/include -fsanitize=address,undefined -pthread \
 		../../tests/api_gateway/websocket_claim_test.cpp source/dispatch/mailbox.cpp source/http/http.cpp \
 		source/routing/routing.cpp source/websocket/websocket.cpp -o build/host/websocket-claim
 	build/host/websocket-claim

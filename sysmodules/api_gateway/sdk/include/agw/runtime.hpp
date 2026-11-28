@@ -130,6 +130,23 @@ public:
   }
   // A cooperative shutdown request is visible even after the session closes.
   bool StopRequested() const { return stop_requested_ && stop_requested_->load(std::memory_order_acquire); }
+  // ReadBody returns WouldBlock while no chunk is available; callers may retry.
+  Result ReadBody(std::span<std::byte> buffer, std::size_t &size, bool &end) {
+    if (!request.streaming_body || finished_) return InvalidArgument;
+    auto rc = client_->Call([&](Client &c) {
+      return c.Generation() ? c.ReadBody(request.sequence, buffer, size, end) : Unavailable;
+    });
+    if (R_SUCCEEDED(rc) && end) input_done_ = true;
+    return rc;
+  }
+  Result AbandonBody() {
+    if (!request.streaming_body || finished_) return InvalidArgument;
+    auto rc = client_->Call([&](Client &c) {
+      return c.Generation() ? c.AbandonBody(request.sequence) : Unavailable;
+    });
+    if (R_SUCCEEDED(rc)) input_done_ = true;
+    return rc;
+  }
   Result Cancelled(bool &cancelled) {
     if (StopRequested()) { cancelled = true; return 0; }
     return client_->Call([&](Client &c) {
@@ -189,7 +206,7 @@ private:
   const std::atomic<bool> *stop_requested_{};
   std::span<std::byte> scratch_{};
   std::string_view route_path_{};
-  bool finished_{}, streaming_{};
+  bool finished_{}, streaming_{}, input_done_{};
 };
 
 class WebSocketContext {
@@ -462,13 +479,17 @@ private:
     auto &job = *static_cast<HttpJob *>(arg);
     Enter(job.runtime->http_running_, job.runtime->http_peak_);
     auto &ctx = job.context;
-    if (!job.runtime->routes_.Dispatch(ctx.request.route_id, ctx) &&
-        !ctx.finished_)
+    const bool found = job.runtime->routes_.Dispatch(ctx.request.route_id, ctx);
+    if (!found && !ctx.finished_) {
+      if (ctx.request.streaming_body && !ctx.input_done_) ctx.AbandonBody();
       ctx.Send(500, "text/plain", "unknown route");
+    }
     if (ctx.streaming_)
       ctx.EndStream(true);
-    if (!ctx.finished_ && !ctx.streaming_)
+    if (!ctx.finished_ && !ctx.streaming_) {
+      if (ctx.request.streaming_body && !ctx.input_done_) ctx.AbandonBody();
       ctx.Send(500, "text/plain", "handler did not respond");
+    }
     job.runtime->http_running_.fetch_sub(1, std::memory_order_relaxed);
     job.finished.store(true, std::memory_order_release);
   }
@@ -507,6 +528,7 @@ private:
         ctx.scratch_ = job.scratch;
         ctx.finished_ = false;
         ctx.streaming_ = false;
+        ctx.input_done_ = false;
         ctx.route_path_ = {};
         rc = client_.Call(
             [&](Client &c) { return c.Claim(job.input, ctx.request); });
@@ -519,8 +541,10 @@ private:
             break;
           }
         job.runtime = this;
-        if (!Start(job, HandleHttp, http_create_failures_, http_start_failures_))
+        if (!Start(job, HandleHttp, http_create_failures_, http_start_failures_)) {
+          if (ctx.request.streaming_body) ctx.AbandonBody();
           ctx.Send(500, "text/plain", "handler unavailable");
+        }
       }
       if (StopRequested() || (R_FAILED(rc) && rc != WouldBlock))
         break;

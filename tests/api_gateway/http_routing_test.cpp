@@ -22,6 +22,47 @@ int main() {
         assert(feed(p, {&body[i], 1}) ==
                (i + 1 == body.size() ? http::ParseResult::Complete : http::ParseResult::NeedMore));
     assert(p.request().body.size() == 4);
+    // Streaming accepts bodies larger than the buffered ceiling and respects
+    // output backpressure without consuming body bytes prematurely.
+    p.reset();
+    assert(feed(p, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 70000\r\n\r\n") ==
+           http::ParseResult::Headers);
+    assert(p.begin_stream(70000) == http::ParseResult::NeedMore);
+    std::string large(70000, 'x');
+    std::array<std::byte, 257> block{};
+    std::size_t offset = 0, total = 0;
+    while (offset < large.size()) {
+        std::size_t used{}, written{};
+        auto r = p.feed_stream(std::as_bytes(std::span(large)).subspan(offset), used, block, written);
+        assert(used == written && written <= block.size());
+        offset += used; total += written;
+        assert(r == (offset == large.size() ? http::ParseResult::Complete : http::ParseResult::NeedMore));
+    }
+    assert(total == 70000 && p.request().body.empty());
+    p.reset();
+    assert(feed(p, h) == http::ParseResult::Headers);
+    assert(p.begin_stream(4) == http::ParseResult::NeedMore);
+    std::size_t used{}, written{};
+    auto bytes = std::as_bytes(std::span(body));
+    assert(p.feed_stream(bytes, used, {}, written) == http::ParseResult::NeedMore);
+    assert(used == 11 && written == 0); // chunk header only
+    auto result = p.feed_stream(bytes.subspan(used), offset, block, written);
+    assert(result == http::ParseResult::Complete && written == 4 && offset == bytes.size() - used);
+    p.reset();
+    assert(feed(p, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 70001\r\n\r\n") ==
+           http::ParseResult::Headers);
+    assert(p.begin_stream(70000) == http::ParseResult::BodyTooLarge);
+    p.reset();
+    assert(feed(p, h) == http::ParseResult::Headers);
+    assert(p.begin_stream(3) == http::ParseResult::NeedMore);
+    assert(p.feed_stream(bytes, used, block, written) == http::ParseResult::BodyTooLarge);
+    p.reset();
+    assert(feed(p, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n") ==
+           http::ParseResult::Headers);
+    assert(p.begin_stream(2) == http::ParseResult::NeedMore);
+    assert(p.feed_stream(std::as_bytes(std::span("a", 1)), used, block, written) ==
+           http::ParseResult::NeedMore);
+    assert(p.eof() == http::ParseResult::BadRequest);
     p.reset();
     assert(
         feed(p, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n") ==

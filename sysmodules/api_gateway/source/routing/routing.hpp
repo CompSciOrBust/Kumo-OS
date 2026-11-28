@@ -18,7 +18,8 @@ struct Route {
     Method method;
     Kind kind;
     std::string_view path;
-    std::uint32_t max_body;
+    std::uint64_t max_body;
+    bool streaming{};
 };
 bool valid_route(const Route &route);
 bool overlaps(std::string_view a, std::string_view b);
@@ -31,7 +32,9 @@ class Registry {
     struct Match {
         enum class Result { NotFound, MethodNotAllowed, Found } result{};
         std::uint64_t owner{}, generation{};
-        std::uint32_t id{}, max_body{};
+        std::uint32_t id{};
+        std::uint64_t max_body{};
+        bool streaming{};
         std::array<char, 32> allow{};
         std::size_t allow_size{};
     };
@@ -40,7 +43,9 @@ class Registry {
   private:
     struct Entry {
         std::uint64_t owner{}, generation{};
-        std::uint32_t id{}, max_body{};
+        std::uint32_t id{};
+        std::uint64_t max_body{};
+        bool streaming{};
         Method method{};
         Kind kind{};
         std::array<char, 128> path{};

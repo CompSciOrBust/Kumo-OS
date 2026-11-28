@@ -41,6 +41,7 @@ struct SlotState {
     std::uint64_t order{};
     int resource{-1};
     bool open_claimed{};
+    int input{-1};
 };
 struct BlockData {
     std::array<std::byte, StreamBlockLimit> data{};
@@ -52,6 +53,13 @@ struct Stream {
     std::uint64_t owner{}, length{}, accepted{};
     bool chunked{};
     Tick producer_deadline{};
+    std::array<BlockData, 2> blocks{};
+    unsigned head{}, count{};
+};
+struct InputStream {
+    bool used{}, ended{}, consumed_end{}, abandoned{};
+    Slot slot{};
+    std::uint64_t owner{};
     std::array<BlockData, 2> blocks{};
     unsigned head{}, count{};
 };
@@ -76,6 +84,7 @@ routing::Registry registry;
 std::array<Session, MaxSessions> sessions;
 std::array<SlotState, MaxSlots> slots;
 std::array<Stream, MaxStreams> streams;
+std::array<InputStream, 8> inputs;
 std::array<Channel, MaxChannels> channels;
 Notify notifier{};
 void *notify_context{};
@@ -185,6 +194,7 @@ void write_request(std::span<std::byte> out, const Request &r) {
     std::copy(r.request_id.begin(), r.request_id.end(), out.begin() + 16);
     put32(out.data() + 32, r.route.id);
     out[36] = std::byte(static_cast<unsigned>(r.method)); out[37] = std::byte(r.secure ? 2 : 1);
+    out[38] = std::byte(r.route.streaming ? 1 : 0);
     put16(out.data() + 40, r.path.size()); put16(out.data() + 42, r.query.size());
     put16(out.data() + 44, r.headers.size()); put32(out.data() + 48, r.body.size());
     std::size_t pos = 52;
@@ -232,6 +242,8 @@ void Initialize(Notify n, void *context, Tick timeout) {
         std::construct_at(&stream);
     for (auto &channel : channels)
         std::construct_at(&channel);
+    for (auto &input : inputs)
+        std::construct_at(&input);
     next_generation = next_order = 0;
 }
 void SetServing(bool value) {
@@ -365,8 +377,24 @@ Admission Submit(Slot index, const Request &r) {
         channels[channel].owner = owner->session;
         channels[channel].sequence = r.sequence;
     }
+    int input = -1;
+    if (r.route.streaming) {
+        unsigned worker = 0, own = 0;
+        for (const auto &in : inputs) if (in.used) {
+            worker += in.slot / limits::ConnectionsPerWorker == index / limits::ConnectionsPerWorker;
+            own += in.owner == owner->session;
+        }
+        if (worker >= 4 || own >= 2) return Admission::Full;
+        for (unsigned i = 0; i < inputs.size(); ++i) if (!inputs[i].used) { input = i; break; }
+        if (input < 0) return Admission::Full;
+        inputs[input] = {};
+        inputs[input].used = true;
+        inputs[input].slot = index;
+        inputs[input].owner = owner->session;
+    }
     auto &s = slots[index];
     s = {};
+    s.input = input;
     s.phase = Phase::Queued;
     s.request = r;
     s.resource = channel;
@@ -376,6 +404,89 @@ Admission Submit(Slot index, const Request &r) {
     signal(*owner);
     return Admission::Accepted;
 }
+
+bool CancelInput(Slot index, Sequence seq) {
+    std::lock_guard lock(mutex);
+    if (index < slots.size()) {
+        auto &s = slots[index];
+        if (s.request.sequence == seq && s.input >= 0) {
+            if (s.phase == Phase::Buffered || s.phase == Phase::Stream) return false;
+            if (s.phase != Phase::Empty && s.phase != Phase::Failed)
+                cancel(s, Failure::Unavailable);
+        }
+    }
+    return true;
+}
+InputState InputCapacity(Slot index, Sequence seq) {
+    std::lock_guard lock(mutex);
+    if (index >= slots.size()) return InputState::Gone;
+    auto &s = slots[index];
+    if (s.phase == Phase::Empty || s.phase == Phase::Failed || s.request.sequence != seq || s.input < 0)
+        return InputState::Gone;
+    if (inputs[s.input].abandoned) return InputState::Abandoned;
+    return inputs[s.input].count == 2 ? InputState::Full : InputState::Ready;
+}
+bool PushInput(Slot index, Sequence seq, std::span<const std::byte> bytes, bool end, Tick now) {
+    std::lock_guard lock(mutex);
+    if (index >= slots.size() || bytes.size() > StreamBlockLimit) return false;
+    auto &s = slots[index];
+    if (s.phase == Phase::Empty || s.phase == Phase::Failed || s.request.sequence != seq || s.input < 0) return false;
+    auto &in = inputs[s.input];
+    if (in.ended || in.abandoned || (bytes.size() && in.count == 2)) return false;
+    if (!bytes.empty()) {
+        auto &block = in.blocks[(in.head + in.count) % 2];
+        std::copy(bytes.begin(), bytes.end(), block.data.begin());
+        block.size = bytes.size(); ++in.count;
+    }
+    if (end) { in.ended = true; if (s.phase == Phase::Claimed) s.request.deadline = deadline(now); }
+    return true;
+}
+ClaimResult ReadInput(std::uint64_t id, std::uint64_t pid, std::uint64_t gen, Sequence seq,
+                      Tick now, std::span<std::byte> output, bool &end) {
+    std::lock_guard lock(mutex);
+    end = false;
+    auto *owner = authenticate(id, pid, gen);
+    if (!owner) return {Result::NotRegistered, 0};
+    auto *claim = find_claim(*owner, seq);
+    if (!claim) return {Result::StaleRequest, 0};
+    auto *s = find_slot(seq);
+    if (s) expire(*s, now);
+    if (claim->cancelled || !s) return {Result::StaleRequest, 0};
+    if (s->input < 0 || output.empty()) return {Result::InvalidArgument, 0};
+    auto &in = inputs[s->input];
+    if (in.abandoned) return {Result::InvalidArgument, 0};
+    if (!in.count) {
+        if (!in.ended) return {Result::WouldBlock, 0};
+        end = true;
+        in.consumed_end = true;
+        return {Result::Ok, 0};
+    }
+    auto &block = in.blocks[in.head];
+    if (output.size() < block.size) return {Result::InvalidArgument, 0};
+    std::copy_n(block.data.data(), block.size, output.data());
+    auto size = block.size;
+    in.head = (in.head + 1) % 2; --in.count;
+    return {Result::Ok, size};
+}
+
+Result AbandonInput(std::uint64_t id, std::uint64_t pid, std::uint64_t gen, Sequence seq, Tick now) {
+    std::lock_guard lock(mutex);
+    auto *owner = authenticate(id, pid, gen);
+    if (!owner) return Result::NotRegistered;
+    auto *claim = find_claim(*owner, seq);
+    if (!claim) return Result::StaleRequest;
+    auto *s = find_slot(seq);
+    if (s) expire(*s, now);
+    if (claim->cancelled || !s) return Result::StaleRequest;
+    if (s->input < 0) return Result::InvalidArgument;
+    auto &in = inputs[s->input];
+    if (in.consumed_end || in.abandoned) return Result::InvalidArgument;
+    in.count = 0;
+    in.abandoned = in.consumed_end = true;
+    s->request.deadline = deadline(now);
+    return Result::Ok;
+}
+
 Reply Poll(Slot index, Sequence seq, Tick now) {
     std::lock_guard lock(mutex);
     if (index >= slots.size() || slots[index].phase == Phase::Empty ||
@@ -469,6 +580,7 @@ ClaimResult Claim(std::uint64_t id, std::uint64_t pid, std::uint64_t gen, Tick n
     } else {
         claim->sequence = selected->request.sequence;
         selected->phase = Phase::Claimed;
+        if (selected->input >= 0) selected->request.deadline = inputs[selected->input].ended ? deadline(now) : UINT64_MAX;
     }
     write_request(out.subspan(prefix), selected->request);
     signal(*owner);
@@ -491,7 +603,7 @@ Result Complete(std::uint64_t id, std::uint64_t pid, std::uint64_t gen, Sequence
         signal(*owner);
         return Result::StaleRequest;
     }
-    if (claim->stream)
+    if (claim->stream || (s->input >= 0 && !inputs[s->input].consumed_end))
         return Result::InvalidArgument;
     bool valid = data.size() >= 12;
     unsigned status = valid ? get16(data.data()) : 0;
@@ -545,7 +657,7 @@ Result BeginStream(std::uint64_t id, std::uint64_t pid, std::uint64_t gen, Seque
         signal(*owner);
         return Result::StaleRequest;
     }
-    if (claim->stream)
+    if (claim->stream || (s->input >= 0 && !inputs[s->input].consumed_end))
         return Result::InvalidArgument;
     if (!serving)
         return Result::Unavailable;
@@ -888,6 +1000,7 @@ void Detach(Slot index, Sequence seq, std::uint16_t ws_result) {
             else
                 claim->cancelled = true;
         }
+    if (s.input >= 0) inputs[s.input] = {};
     if (s.resource >= 0) {
         if (s.request.kind == routing::Kind::WebSocket) {
             auto &c = channels[s.resource];

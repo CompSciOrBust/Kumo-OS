@@ -104,7 +104,8 @@ bool parse_target(std::string_view raw, Target &out) {
 }
 bool valid_route(const Route &r) {
     if (!r.id || name(r.method).empty() || (r.kind != Kind::Http && r.kind != Kind::WebSocket) ||
-        r.max_body > 65536 ||
+        (!r.streaming && r.max_body > 65536) ||
+        (r.streaming && (!r.max_body || r.kind != Kind::Http)) ||
         ((r.method == Method::Get || r.method == Method::Delete || r.kind == Kind::WebSocket) &&
          r.max_body) ||
         (r.kind == Kind::WebSocket && r.method != Method::Get))
@@ -164,6 +165,7 @@ Registry::AddResult Registry::add(std::uint64_t owner, std::uint64_t gen,
         e.generation = gen;
         e.id = r.id;
         e.max_body = r.max_body;
+        e.streaming = r.streaming;
         e.method = r.method;
         e.kind = r.kind;
         e.size = static_cast<std::uint8_t>(r.path.size());
@@ -223,6 +225,7 @@ Registry::Match Registry::match(std::string_view path, Method method, Kind kind)
                     out.owner = e.owner;
                     out.generation = e.generation;
                     out.max_body = e.max_body;
+                    out.streaming = e.streaming;
                     break;
                 }
             }
@@ -251,6 +254,7 @@ Registry::Match Registry::match(std::string_view path, Method method, Kind kind)
                 out.owner = e.owner;
                 out.generation = e.generation;
                 out.max_body = e.max_body;
+                out.streaming = e.streaming;
             }
         }
     return out;

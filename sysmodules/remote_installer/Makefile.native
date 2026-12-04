@@ -1,0 +1,33 @@
+DEVKITPRO ?= /opt/devkitpro
+HORIZON_MODULE_KIND := program
+TOOLCHAIN := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
+CXX := $(TOOLCHAIN)g++
+VARIANT ?= release
+BUILD := build/native/$(VARIANT)
+OUT := out/nintendo_nx_arm64_armv8a/$(VARIANT)
+TARGET := $(OUT)/remote_installer
+ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
+CXXFLAGS := $(ARCH) -O2 -g -fPIE -ffunction-sections -fdata-sections -D__SWITCH__ -D_GNU_SOURCE -I../api_gateway/sdk/include -I$(DEVKITPRO)/libnx/include -isystem ../../vendor/rapidjson/include -Wall -Wextra -Werror -Wno-missing-field-initializers -std=gnu++23 -fno-rtti -fno-exceptions -MMD -MP
+LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,now
+.PHONY: all clean
+all: $(TARGET).nso $(TARGET).npdm
+$(BUILD)/%.o: source/%.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/platform.o: source/platform.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/client.o: ../api_gateway/sdk/source/client.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+$(TARGET).elf: $(BUILD)/main.o $(BUILD)/control.o $(BUILD)/platform.o $(BUILD)/client.o
+	@mkdir -p $(OUT)
+	$(CXX) $(LDFLAGS) $^ -L$(DEVKITPRO)/libnx/lib -lnx -o $@
+$(TARGET).nso: $(TARGET).elf
+	$(DEVKITPRO)/tools/bin/elf2nso $< $@
+$(TARGET).npdm: remote_installer.json
+	@mkdir -p $(OUT)
+	$(DEVKITPRO)/tools/bin/npdmtool $< $@
+-include $(BUILD)/main.d $(BUILD)/control.d $(BUILD)/platform.d $(BUILD)/client.d
+clean:
+	rm -rf build out

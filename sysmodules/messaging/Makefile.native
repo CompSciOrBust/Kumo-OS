@@ -1,0 +1,66 @@
+DEVKITPRO ?= /opt/devkitpro
+TOOLCHAIN := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
+CXX := $(TOOLCHAIN)g++
+HORIZON_MODULE_KIND := program
+VARIANT ?= release
+BUILD := build/native/$(VARIANT)
+OUT := out/nintendo_nx_arm64_armv8a/$(VARIANT)
+TARGET := $(OUT)/messaging
+TLS_SOURCE := $(abspath ../../vendor/mbedtls)
+TLS_REVISION := $(shell git -C "$(TLS_SOURCE)" rev-parse --short HEAD 2>/dev/null)
+TLS_NATIVE_BUILD := $(abspath $(BUILD)/crypto)
+TLS_BUILD := $(TLS_NATIVE_BUILD)/mbedtls-$(TLS_REVISION)
+TLS_STAMP := $(TLS_BUILD)/mbedtls.stamp
+TLS_CONFIG := $(abspath ../ssl/include)
+TLS_INCLUDES := -I$(TLS_SOURCE)/include -I$(TLS_SOURCE)/tf-psa-crypto/include \
+    -I$(TLS_SOURCE)/tf-psa-crypto/drivers/builtin/include -I$(TLS_BUILD)/library \
+    -I$(TLS_BUILD)/tf-psa-crypto/include -I$(TLS_CONFIG)
+TLS_FLAGS := -DTF_PSA_CRYPTO_USER_CONFIG_FILE=\"ssl_psa_config.h\"
+TLS_LIB := $(TLS_BUILD)/tf-psa-crypto/core/libtfpsacrypto.a
+
+ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
+CXXFLAGS := $(ARCH) -O2 -g -fPIE -ffunction-sections -fdata-sections \
+    $(TLS_INCLUDES) $(TLS_FLAGS) -D__SWITCH__ -D_GNU_SOURCE -DCURL_STATICLIB \
+    -Iinclude -I../common/include -I../api_gateway/sdk/include \
+    -I../cloud_metadata/include -I../cloud_metadata/sdk/include \
+    -I$(DEVKITPRO)/portlibs/switch/include -I$(DEVKITPRO)/libnx/include \
+    -isystem ../../vendor/rapidjson/include -std=gnu++23 -fno-exceptions -fno-rtti \
+    -Wall -Wextra -Werror -Wno-missing-field-initializers
+LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,now
+SOURCES := $(wildcard source/*.cpp)
+OBJECTS := $(patsubst source/%.cpp,$(BUILD)/%.o,$(SOURCES)) \
+    $(BUILD)/object_server.o $(BUILD)/object_workers.o $(BUILD)/cloud_client.o $(BUILD)/agw_client.o
+.PHONY: all clean
+all: $(TARGET).nso $(TARGET).npdm
+
+$(TLS_STAMP): ../ssl/Makefile.native $(wildcard ../ssl/include/*.h)
+	$(MAKE) -C ../ssl -f Makefile.native DEVKITPRO="$(DEVKITPRO)" BUILD="$(TLS_NATIVE_BUILD)" "$@"
+
+$(BUILD)/push_auth.o: $(TLS_STAMP)
+$(BUILD)/%.o: source/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(BUILD)/object_server.o: ../common/source/ipc/kumo_ipc_object_server.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(BUILD)/object_workers.o: ../common/source/ipc/kumo_ipc_object_workers.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(BUILD)/cloud_client.o: ../cloud_metadata/sdk/source/client.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(BUILD)/agw_client.o: ../api_gateway/sdk/source/client.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(TARGET).elf: $(OBJECTS) $(TLS_STAMP)
+	@mkdir -p $(OUT)
+	$(CXX) $(LDFLAGS) $(OBJECTS) $(TLS_LIB) -L$(DEVKITPRO)/portlibs/switch/lib -lcurl -lz \
+	    -L$(DEVKITPRO)/libnx/lib -lnx -o $@
+$(TARGET).nso: $(TARGET).elf
+	$(DEVKITPRO)/tools/bin/elf2nso $< $@
+$(TARGET).npdm: messaging.json
+	@mkdir -p $(OUT)
+	$(DEVKITPRO)/tools/bin/npdmtool $< $@
+-include $(OBJECTS:.o=.d)
+clean:
+	rm -rf $(BUILD) $(OUT)

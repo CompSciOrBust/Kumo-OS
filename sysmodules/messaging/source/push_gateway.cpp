@@ -1,0 +1,226 @@
+#include "push_gateway.hpp"
+
+#include "platform.hpp"
+#include "gcp_pubsub.hpp"
+
+#include <agw/client.hpp>
+#include <algorithm>
+#include <cstdio>
+
+namespace messaging {
+namespace {
+
+constexpr u64 Second = 1'000'000'000;
+constexpr u64 CheckInterval = Second / 50;
+constexpr u64 CompletionMargin = Second / 4;
+constexpr u64 MaxProcessingTime = 3 * Second;
+constexpr std::size_t MaxBody = 64 * 1024;
+
+struct PendingClaim {
+    const SubscriptionConfig *config;
+    u64 sequence;
+};
+
+std::string_view GetBearer(const agw::sdk::Request &request) {
+    std::string_view value;
+    if (!agw::sdk::SingleHeader(request.Headers(), "authorization", value) ||
+        value.size() <= 7 || !agw::sdk::HeaderNameEquals(value.substr(0, 7), "bearer "))
+        return {};
+    return value.substr(7);
+}
+
+unsigned Admit(PushAuth &auth, Receiver &receiver, const agw::sdk::Request &request,
+               const SubscriptionConfig &config) {
+    if (request.method != agw::Method::Post || request.path != config.push.path || request.streaming_body)
+        return 400;
+    // Routes are exposed on both gateway listeners. Only the TLS listener may
+    // pass credentials and payload to the messaging service.
+    constexpr u8 HttpsTransport = 2;
+    if (request.transport != HttpsTransport)
+        return 403;
+    const auto token = GetBearer(request);
+    if (token.empty())
+        return 401;
+    switch (auth.Verify(token, config.push)) {
+    case Authentication::Invalid: return 403;
+    case Authentication::Unavailable: return 503;
+    case Authentication::Valid: break;
+    }
+
+    Delivery delivery;
+    const std::string_view body(reinterpret_cast<const char *>(request.body.data()), request.body.size());
+    if (!ReadPushMessage(body, config.subscription, delivery))
+        return 400;
+
+    const auto now = armTicksToNs(armGetSystemTick());
+    const auto deadline = armTicksToNs(request.deadline);
+    if (deadline <= now + CompletionMargin)
+        return 503;
+    return receiver.OfferPush(config, request.sequence,
+                              std::min(deadline - CompletionMargin, now + MaxProcessingTime),
+                              std::move(delivery)) ? 0 : 503;
+}
+
+Result Complete(agw::sdk::Client &gateway, u64 sequence, unsigned status) {
+    std::array<std::byte, 64> scratch{};
+    constexpr agw::sdk::Header challenge{"WWW-Authenticate", "Bearer"};
+    const auto headers = status == 401 ? std::span<const agw::sdk::Header>(&challenge, 1)
+                                       : std::span<const agw::sdk::Header>{};
+    return gateway.Complete(sequence, status, headers, {}, scratch);
+}
+
+} // namespace
+
+Result PushGateway::Start(const Config &config) {
+    for (const auto &entry : config.subscriptions) {
+        if (entry.mode == DeliveryMode::Push)
+            routes_.push_back(&entry);
+    }
+    const auto auth = auth_.Start();
+    if (R_FAILED(auth))
+        return auth;
+    const auto created = threadCreate(&thread_, [](void *context) {
+        static_cast<PushGateway *>(context)->Run();
+    }, this, nullptr, 64 * 1024, 44, -2);
+    if (R_FAILED(created))
+        return created;
+    const auto result = threadStart(&thread_);
+    if (R_FAILED(result))
+        threadClose(&thread_);
+    started_ = R_SUCCEEDED(result);
+    return result;
+}
+
+PushGateway::~PushGateway() {
+    if (started_) {
+        stopping_ = true;
+        threadWaitForExit(&thread_);
+        threadClose(&thread_);
+    }
+}
+
+void PushGateway::Run() {
+    std::vector<agw::sdk::Route> routes;
+    for (const auto *route : routes_)
+        routes.push_back({static_cast<u32>(routes.size() + 1), agw::Method::Post, agw::sdk::RouteKind::Http,
+                          route->push.path, MaxBody});
+    std::vector<std::byte> request_storage(MaxBody + 16 * 1024);
+    u64 retry = Second / 4;
+    Result last_registration = 0;
+    while (!stopping_) {
+        agw::sdk::Client gateway;
+        u16 major = 0, minor = 0;
+        Result registration = agw::sdk::Unavailable;
+        const char *stage = "service discovery";
+        if (HasService("agw:ctl")) {
+            stage = "service connection";
+            registration = gateway.Connect();
+            if (R_SUCCEEDED(registration)) {
+                stage = "protocol negotiation";
+                registration = gateway.GetProtocol(major, minor);
+            }
+            if (R_SUCCEEDED(registration)) {
+                stage = "route registration";
+                registration = major == 1 ? gateway.Register(routes) : agw::sdk::UnsupportedVersion;
+            }
+        }
+        if (R_FAILED(registration)) {
+            if (registration != last_registration) {
+                char message[112];
+                const auto bytes = std::snprintf(message, sizeof(message),
+                                                 "[messaging] push %s failed (0x%x)\n", stage, registration);
+                if (bytes > 0 && static_cast<std::size_t>(bytes) < sizeof(message))
+                    svcOutputDebugString(message, bytes);
+            }
+            last_registration = registration;
+            svcSleepThread(retry);
+            retry = std::min<u64>(retry * 2, 4 * Second);
+            continue;
+        }
+
+        last_registration = 0;
+        retry = Second / 4;
+        ready_ = true;
+        constexpr std::string_view registered = "[messaging] push routes registered\n";
+        svcOutputDebugString(registered.data(), registered.size());
+        std::vector<PendingClaim> pending;
+        pending.reserve(agw::MaxClaimsPerController);
+        auto next_probe = armTicksToNs(armGetSystemTick()) + Second;
+        while (!stopping_) {
+            const auto now = armTicksToNs(armGetSystemTick());
+            if (now >= next_probe) {
+                if (R_FAILED(gateway.GetProtocol(major, minor)))
+                    break;
+                next_probe = now + Second;
+            }
+            bool connected = true;
+            for (auto claim = pending.begin(); claim != pending.end();) {
+                bool cancelled = false;
+                const auto check = gateway.CheckClaim(claim->sequence, cancelled);
+                if (R_FAILED(check) && check != agw::sdk::StaleRequest) {
+                    connected = false;
+                    break;
+                }
+                const auto status = receiver_.NextPushResponse(*claim->config);
+                if (check == agw::sdk::StaleRequest || cancelled) {
+                    receiver_.FinishPush(*claim->config, Status::StaleReceipt);
+                } else if (!status) {
+                    ++claim;
+                    continue;
+                } else {
+                    const auto result = Complete(gateway, claim->sequence, status);
+                    receiver_.FinishPush(*claim->config, R_SUCCEEDED(result) ? Status::Ok : Status::OutcomeUnknown);
+                    if (R_FAILED(result) && result != agw::sdk::StaleRequest) {
+                        connected = false;
+                        break;
+                    }
+                }
+                claim = pending.erase(claim);
+            }
+            if (!connected)
+                break;
+
+            const auto waited = gateway.Wait(CheckInterval);
+            if (waited == KERNELRESULT(TimedOut))
+                continue;
+            if (R_FAILED(waited))
+                break;
+            // Bound each claim burst so pending responses get a chance to settle.
+            for (unsigned i = 0; i < 4; ++i) {
+                agw::sdk::Request request{};
+                const auto claimed = gateway.Claim(request_storage, request);
+                if (claimed == agw::sdk::WouldBlock)
+                    break;
+                if (R_FAILED(claimed)) {
+                    connected = false;
+                    break;
+                }
+
+                const SubscriptionConfig *config = request.route_id && request.route_id <= routes_.size()
+                    ? routes_[request.route_id - 1] : nullptr;
+                const auto status = config && pending.size() < agw::MaxClaimsPerController
+                    ? Admit(auth_, receiver_, request, *config) : 503;
+                if (status) {
+                    const auto result = Complete(gateway, request.sequence, status);
+                    if (R_FAILED(result) && result != agw::sdk::StaleRequest) {
+                        connected = false;
+                        break;
+                    }
+                } else {
+                    pending.push_back({config, request.sequence});
+                }
+            }
+            if (!connected)
+                break;
+        }
+
+        ready_ = false;
+        gateway.Close();
+        for (const auto &claim : pending)
+            receiver_.FinishPush(*claim.config, Status::OutcomeUnknown);
+        if (!stopping_)
+            svcSleepThread(retry);
+    }
+}
+
+} // namespace messaging

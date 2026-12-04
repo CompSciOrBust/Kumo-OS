@@ -1,8 +1,10 @@
 #include "efi_spec_defs.h"
 #include "acpi_defs.h"
+#include "acpi_catalog.h"
 #include "horizon_boot_params.h"
 #include "efi_utils.h"
 #include "kip.h"
+void horizon_discover_acpi(EFI_BOOT_SERVICES *, EFI_TEXT_OUT *, const void *, unsigned int, KBootParameters *);
 
 int matching_guid(EFI_GUID a, EFI_GUID b) {
     if (a.Data1 != b.Data1) return 0;
@@ -255,6 +257,25 @@ static EFI_STATUS setup_boot_params(EFI_BOOT_SERVICES *BS, void *acpi,
         p->pci_mmio[i].size = 0;
     }
 
+    p->ged_magic = 0;
+    p->ged_region_base = p->ged_region_size = 0;
+    p->ged_interrupt = 0;
+    p->ged_triggering = p->ged_polarity = p->ged_sharing = p->ged_reserved = 0;
+    p->acpi_catalog_magic = 0;
+    p->acpi_catalog_size = 0;
+    EFI_PHYSICAL_ADDRESS catalog = HZ_ACPI_CATALOG_BASE;
+    if (BS->AllocatePages(AllocateAddress, EfiLoaderData, HZ_ACPI_CATALOG_CAPACITY / 4096, &catalog) == EFI_SUCCESS) {
+        unsigned int catalog_size = build_acpi_catalog(BS, acpi, (void *)(ULL)catalog);
+        if (catalog_size) {
+            p->acpi_catalog_size = catalog_size;
+            p->acpi_catalog_magic = 0x4841435049434154ULL;
+            print_hex_labeled(console, "ACPI bytes:", catalog_size);
+        } else {
+            print(console, "ACPI catalog unavailable: invalid, incomplete, or too large\n");
+        }
+    } else {
+        print(console, "ACPI catalog unavailable: cannot reserve memory\n");
+    }
     collect_rng_seed(BS, console, p);
 
     ACPI_RSDP *rsdp = (ACPI_RSDP *)acpi;
@@ -288,6 +309,8 @@ static EFI_STATUS setup_boot_params(EFI_BOOT_SERVICES *BS, void *acpi,
     }
 
     p->dram_size = detect_dram_size(BS, console);
+    if (p->acpi_catalog_magic)
+        horizon_discover_acpi(BS, console, (void *)(ULL)catalog, (unsigned int)p->acpi_catalog_size, p);
 
     print_hex_labeled(console, "GIC dist:", p->gic_distributor_base);
     print_hex_labeled(console, "GIC redis:", p->gic_redistributor_base);

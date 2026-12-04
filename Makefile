@@ -13,14 +13,21 @@ CC      = clang
 LINK    = lld-link
 
 TARGET  = --target=aarch64-unknown-windows
-CFLAGS  = $(TARGET) -ffreestanding
+CFLAGS  = $(TARGET) -ffreestanding -DUACPI_REDUCED_HARDWARE -DUACPI_NATIVE_MMIO -Ivendor/uacpi/include -Isysmodules/psc/source/acpi
 
 BUILD   = build
 
 BOOT_DIR  = bootloader
 BOOT_OBJ  = $(BUILD)/bootloader
-SRCS    = $(BOOT_DIR)/efi_boot.c $(BOOT_DIR)/kip.c
-OBJS    = $(patsubst $(BOOT_DIR)/%.c,$(BOOT_OBJ)/%.o,$(SRCS))
+SRCS      = $(BOOT_DIR)/efi_boot.c \
+            $(BOOT_DIR)/kip.c \
+            $(BOOT_DIR)/acpi_catalog.c \
+            $(BOOT_DIR)/acpi_uefi_discovery.c \
+            $(BOOT_DIR)/acpi_uefi_memory.c
+UACPI_SRCS = $(wildcard vendor/uacpi/source/*.c)
+OBJS    = $(patsubst $(BOOT_DIR)/%.c,$(BOOT_OBJ)/%.o,$(SRCS)) \
+          $(patsubst vendor/uacpi/source/%.c,$(BOOT_OBJ)/uacpi/%.o,$(UACPI_SRCS)) \
+          $(BOOT_OBJ)/catalog_adapter.o
 OUT     = $(BUILD)/BOOTAA64.EFI
 
 ATMOS   = vendor/atmosphere
@@ -41,11 +48,20 @@ bootloader: $(OUT)
 $(OUT): $(OBJS)
 	$(LINK) /subsystem:efi_application /entry:efi_main /dynamicbase $(OBJS) /out:$(OUT)
 
-$(BOOT_OBJ)/%.o: $(BOOT_DIR)/%.c $(wildcard $(BOOT_DIR)/*.h) | $(BOOT_OBJ)
-	$(CC) $(CFLAGS) -c $< -o $@
+$(BOOT_OBJ)/%.o: $(BOOT_DIR)/%.c Makefile | $(BOOT_OBJ)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(BOOT_OBJ)/uacpi/%.o: vendor/uacpi/source/%.c Makefile | $(BOOT_OBJ)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(BOOT_OBJ)/catalog_adapter.o: sysmodules/psc/source/acpi/catalog_adapter.c Makefile | $(BOOT_OBJ)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 $(BOOT_OBJ):
 	mkdir -p $@
+
+-include $(OBJS:.o=.d)
 
 # ---------------------------------------------------------------------------
 # setup: apply the kernel patches + create symlinks into vendor/atmosphere

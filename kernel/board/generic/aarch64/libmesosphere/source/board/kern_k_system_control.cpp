@@ -118,6 +118,10 @@ namespace ams::kern::board::generic::aarch64 {
             KSystemControlBase::InitializePhase1();
         }
         MESOSPHERE_LOG("Secure random SMC: %s\n", g_has_firmware_rng_seed ? "seeded by UEFI" : "disabled (no UEFI seed)");
+        if (g_ged_boot_info.region_size) {
+            MESOSPHERE_LOG("ACPI GED candidate: region=%lx size=%lx irq=%u\n", g_ged_boot_info.region_base, g_ged_boot_info.region_size, g_ged_boot_info.interrupt);
+        }
+
 
         /* The hardware timer converts this rate to the nominal tick rate (kernel patch 0012), so */
         /* the line records what the kernel is scaling from. It is printed here because the timer */
@@ -175,6 +179,7 @@ namespace ams::kern::board::generic::aarch64 {
         constexpr u64 UserFunctionId_SetConfig           = 0xC3000401;
         constexpr u64 UserFunctionId_GetConfig           = 0xC3000002;
         constexpr u64 UserFunctionId_GenerateRandomBytes = 0xC3000006;
+        constexpr u64 UserFunctionId_ReadAcpiCatalog = 0xC300F001;
 
         /* Nintendo's configuration items. */
         constexpr u64 ConfigItem_DisableProgramVerification    = 1;
@@ -213,6 +218,9 @@ namespace ams::kern::board::generic::aarch64 {
         /* extensions start at 65000; these use their own range ("HZ") to stay clear of both. */
         constexpr u64 ConfigItem_HzPciEcamBase  = 0x485A0001;   /* physical address; fails if there is no PCI host */
         constexpr u64 ConfigItem_HzPciBusRange  = 0x485A0002;   /* start bus | (end bus << 8) */
+        constexpr u64 ConfigItem_HzGedRegionBase = 0x485A0003;
+        constexpr u64 ConfigItem_HzGedRegionSize = 0x485A0004;
+        constexpr u64 ConfigItem_HzGedInterrupt  = 0x485A0005;
 
         /* Values of ExosphereNeedsReboot, as Exosphere defines them (secmon_user_power_management.hpp). */
         constexpr u64 UserRebootType_None         = 0;
@@ -337,6 +345,18 @@ namespace ams::kern::board::generic::aarch64 {
                         case ConfigItem_ExosphereForceEnableUsb30:
                             value = 0;
                             break;
+                        case ConfigItem_HzGedRegionBase:
+                            known = g_ged_boot_info.region_size != 0;
+                            value = g_ged_boot_info.region_base;
+                            break;
+                        case ConfigItem_HzGedRegionSize:
+                            known = g_ged_boot_info.region_size != 0;
+                            value = g_ged_boot_info.region_size;
+                            break;
+                        case ConfigItem_HzGedInterrupt:
+                            known = g_ged_boot_info.region_size != 0;
+                            value = g_ged_boot_info.interrupt;
+                            break;
                         case ConfigItem_HzPciEcamBase:
                             known = g_pci_host_info.ecam_base != 0;
                             value = g_pci_host_info.ecam_base;
@@ -356,6 +376,23 @@ namespace ams::kern::board::generic::aarch64 {
                         args->r[0] = SmcResult_Success;
                     } else {
                         args->r[0] = SmcResult_NotImplemented;
+                    }
+                }
+                break;
+            case UserFunctionId_ReadAcpiCatalog:
+                {
+                    const u64 offset = args->r[1];
+                    const u64 requested = args->r[2];
+                    if (g_acpi_catalog_size == 0) {
+                        args->r[0] = SmcResult_NotImplemented;
+                    } else if (requested > 48 || offset > g_acpi_catalog_size || requested > g_acpi_catalog_size - offset) {
+                        args->r[0] = SmcResult_InvalidArgument;
+                    } else {
+                        /* r1 returns the total size, r2-r7 return up to 48 bytes. */
+                        std::memset(std::addressof(args->r[2]), 0, 48);
+                        std::memcpy(std::addressof(args->r[2]), g_acpi_catalog + offset, requested);
+                        args->r[1] = g_acpi_catalog_size;
+                        args->r[0] = SmcResult_Success;
                     }
                 }
                 break;

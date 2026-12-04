@@ -56,6 +56,8 @@ namespace kumo::horizon::psc::srv {
         constinit bool g_cancelled = false;
         constinit bool g_timed_out = false;
         constinit u64 g_started_at = 0;
+        constinit u64 g_transition_id = 0;
+        constinit bool g_power_off_in_progress = false;
 
         /* What GetResult returns. Nothing has been asked yet: success. */
         constinit Result g_result = 0;
@@ -135,6 +137,7 @@ namespace kumo::horizon::psc::srv {
         /* Start a transition. Modules for which `include` is true take part; the others are left as they are. Lock held. */
         template<typename F>
         void Start(PmState target, u32 order, PmFlagSet flags, F include) {
+            ++g_transition_id;
             g_active     = true;
             g_target     = target;
             g_order      = order;
@@ -297,13 +300,13 @@ namespace kumo::horizon::psc::srv {
         return g_state_lock_event.revent;
     }
 
-    Result DispatchRequest(u32 state, u32 order, u32 flags) {
+    Result DispatchRequest(u32 state, u32 order, u32 flags, u64 *out_transition_id) {
         std::scoped_lock lk(g_mutex);
 
         KUMO_UNLESS(state <= PmState_ShutdownReady, ResultInvalidArgument());
         KUMO_UNLESS(order <= PmTransitionOrder_ToHigherPowerState, ResultInvalidArgument());
         KUMO_UNLESS(state == PmState_FullAwake || state == PmState_ShutdownReady, ResultStateNotSupported());
-        KUMO_UNLESS(!g_active, ResultBusy());
+        KUMO_UNLESS(!g_active && !g_power_off_in_progress, ResultBusy());
 
         Log("[psc] dispatching %s (%s, flags 0x%x)\n", StateName(static_cast<PmState>(state)),
             order == PmTransitionOrder_ToLowerPowerState ? "to lower power" : "to higher power", flags);
@@ -311,7 +314,37 @@ namespace kumo::horizon::psc::srv {
         g_cancelled = false;
         PmFlagSet flag_set = flags;
         Start(static_cast<PmState>(state), order, flag_set, [](const ModuleEntry &) { return true; });
+        if (out_transition_id) {
+            *out_transition_id = g_transition_id;
+        }
         KUMO_SUCCEED();
+    }
+
+    Result BeginPowerOff(u64 transition_id, u64 start_tick, u64 timeout_ns) {
+        std::scoped_lock lk(g_mutex);
+        while (g_transition_id == transition_id && g_result == ResultInProgress()) {
+            const u64 elapsed = NanoSecondsSince(start_tick);
+            if (elapsed >= timeout_ns) {
+                break;
+            }
+            condvarWaitTimeout(&g_cv, g_mutex.native_handle(), timeout_ns - elapsed);
+        }
+
+        if (g_transition_id != transition_id) {
+            return ResultCancelled();
+        }
+
+        const Result result = g_result == ResultInProgress() ? ResultTimedOut() : g_result;
+        if (R_SUCCEEDED(result) || result == ResultTimedOut()) {
+            /* Accept no new transitions between this decision and the firmware call. */
+            g_power_off_in_progress = true;
+        }
+        return result;
+    }
+
+    void EndPowerOff() {
+        std::scoped_lock lk(g_mutex);
+        g_power_off_in_progress = false;
     }
 
     Result GetResult() {
@@ -326,6 +359,7 @@ namespace kumo::horizon::psc::srv {
 
     Result Cancel() {
         std::scoped_lock lk(g_mutex);
+        KUMO_UNLESS(!g_power_off_in_progress, ResultBusy());
 
         /* Already awake, or already on the way there: nothing to undo. */
         if (g_active ? g_target == PmState_FullAwake : g_state == PmState_FullAwake) {

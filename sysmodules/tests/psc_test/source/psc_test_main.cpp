@@ -19,6 +19,8 @@
  */
 #include <switch.h>
 #include <kumo/assert.hpp>
+#include <kumo/acpi_catalog.hpp>
+#include <kumo/platform.hpp>
 #include <kumo/result.hpp>
 #include <kumo/mutex.hpp>
 #include <algorithm>
@@ -673,8 +675,75 @@ namespace {
 
     }
 
+    void TestGedPermissions() {
+        using namespace kumo::platform;
+        AcpiGedCandidate ged = {};
+        if (GetAcpiGedCandidate(&ged)) {
+            Check("firmware GED candidate available to userland",
+                ged.physical_address == 0x09080000 && ged.size == 4 && ged.interrupt == 41);
+            Handle forbidden = INVALID_HANDLE;
+            Result rc = svcCreateIoPool(&forbidden, IoPool_Acpi);
+            Check("non-PSC process cannot create ACPI IO pool", R_FAILED(rc), rc);
+            if (R_SUCCEEDED(rc)) {
+                svcCloseHandle(forbidden);
+            }
+            forbidden = INVALID_HANDLE;
+            rc = svcCreateInterruptEvent(&forbidden, ged.interrupt, 0 /* edge */);
+            Check("non-PSC process cannot bind GED interrupt", R_FAILED(rc), rc);
+            if (R_SUCCEEDED(rc)) {
+                svcCloseHandle(forbidden);
+            }
+        }
+    }
+
+    void TestAcpiCatalog() {
+        using namespace kumo::platform;
+        AcpiCatalogHeader catalog = {};
+        u64 total = 0;
+        bool catalog_ok = ReadAcpiCatalog(0, &catalog, sizeof(catalog), &total) &&
+            catalog.magic == AcpiCatalogMagic && catalog.size == total && catalog.reserved == 0;
+        bool found_dsdt = false;
+        bool found_fadt = false;
+        u64 offset = sizeof(catalog);
+        for (u32 i = 0; catalog_ok && i < catalog.count; ++i) {
+            AcpiCatalogEntry entry = {};
+            catalog_ok = offset <= total && sizeof(entry) <= total - offset &&
+                ReadAcpiCatalog(offset, &entry, sizeof(entry), nullptr);
+            offset += sizeof(entry);
+            if (!catalog_ok || entry.reserved || entry.size < 36 || entry.size > total - offset) {
+                catalog_ok = false;
+                break;
+            }
+
+            unsigned char bytes[48];
+            u8 sum = 0;
+            for (u32 j = 0; j < entry.size;) {
+                u32 n = std::min<u32>(sizeof(bytes), entry.size - j);
+                if (!ReadAcpiCatalog(offset + j, bytes, n, nullptr)) {
+                    catalog_ok = false;
+                    break;
+                }
+                if (j == 0) {
+                    found_dsdt |= std::memcmp(bytes, "DSDT", 4) == 0;
+                    found_fadt |= std::memcmp(bytes, "FACP", 4) == 0;
+                }
+                for (u32 k = 0; k < n; ++k) {
+                    sum += bytes[k];
+                }
+                j += n;
+            }
+            catalog_ok &= sum == 0;
+            offset += (static_cast<u64>(entry.size) + 7) & ~7ULL;
+        }
+        catalog_ok &= offset == total && found_dsdt && found_fadt;
+        Check("ACPI catalog readable and checksummed, with FADT and DSDT", catalog_ok, catalog.count);
+        Check("ACPI catalog rejects out-of-range reads", !ReadAcpiCatalog(total, &catalog, 1, nullptr));
+    }
+
     void RunTest() {
         Log("[psc_test] starting\n");
+        TestGedPermissions();
+        TestAcpiCatalog();
 
         /* Waits in sm until psc has registered psc:m. */
         Result rc = ::pscmInitialize();

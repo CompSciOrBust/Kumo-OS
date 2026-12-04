@@ -28,6 +28,9 @@ namespace ams::kern {
         constinit u32 g_uart_clock_hz = 0;
         constinit PciHostInfo g_pci_host_info = {};
         constinit u32 g_boot_cpu_count = 0;
+        constinit u8 g_acpi_catalog[AcpiCatalogCapacity] = {};
+        constinit size_t g_acpi_catalog_size = 0;
+        constinit GedBootInfo g_ged_boot_info = {};
     }
 
     namespace init {
@@ -38,6 +41,30 @@ namespace ams::kern {
             const auto *p = reinterpret_cast<const KBootParameters *>(BootParamsPhysAddr);
             MESOSPHERE_INIT_ABORT_UNLESS(p->magic == BootParamsMagic);
             g_uart_clock_hz = p->uart_clock_hz;
+
+            /* An experimental firmware candidate only; no access is granted here. */
+            if (p->ged_magic == 0x48425f4745443031ULL && p->ged_region_size != 0 &&
+                p->ged_region_base <= UINT64_MAX - p->ged_region_size &&
+                p->ged_region_size <= 0x1000 &&
+                (p->ged_region_base & 0xfff) + p->ged_region_size <= 0x1000 &&
+                p->ged_interrupt >= 32 && p->ged_interrupt < 1020 &&
+                p->ged_triggering == 1 && p->ged_polarity == 0 && p->ged_sharing == 0 && p->ged_reserved == 0) {
+                g_ged_boot_info = { p->ged_region_base, p->ged_region_size, p->ged_interrupt,
+                                    p->ged_triggering, p->ged_polarity, p->ged_sharing };
+            }
+
+
+            /* The loader staged immutable tables in the reserved, identity-mapped gap. */
+            if (p->acpi_catalog_magic == 0x4841435049434154ULL &&
+                p->acpi_catalog_size >= 16 && p->acpi_catalog_size <= AcpiCatalogCapacity) {
+                const auto *catalog = reinterpret_cast<const u8 *>(BootParamsPhysAddr + 0x1000);
+                u32 header[4];
+                std::memcpy(header, catalog, sizeof(header));
+                if (header[0] == 0x31434148 && header[1] == p->acpi_catalog_size && header[3] == 0) {
+                    std::memcpy(g_acpi_catalog, catalog, p->acpi_catalog_size);
+                    g_acpi_catalog_size = p->acpi_catalog_size;
+                }
+            }
 
             /* Kept for TurnOnAllCores, which runs after the identity mapping of the boot parameters is gone. */
             g_boot_cpu_count = p->cpu_count;

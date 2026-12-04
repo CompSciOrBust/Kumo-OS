@@ -15,6 +15,10 @@ constinit IoRegionExtents g_io_region_extents[1 + ams::kern::board::generic::aar
 };
 
 bool IsValidIoPoolTypeImpl(ams::svc::IoPoolType pool_type) {
+    if (pool_type == ams::svc::IoPoolType_Acpi) {
+        return GetCurrentProcess().GetProgramId() == 0x0100000000000021ULL &&
+               ams::kern::board::generic::aarch64::g_ged_boot_info.region_size != 0;
+    }
     if (pool_type != ams::svc::IoPoolType_PciStorage && pool_type != ams::svc::IoPoolType_PciNetwork) {
         return false;
     }

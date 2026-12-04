@@ -11,13 +11,19 @@ BUILD := build/native/$(VARIANT)
 OUT := out/nintendo_nx_arm64_armv8a/$(VARIANT)
 TARGET := $(OUT)/psc
 
-SOURCES := $(filter-out native/psc_test_main.cpp,$(shell find native ../common/source/ipc -type f \( -name '*.cpp' -o -name '*.c' \) | sort)) source/psc_log.cpp
+SOURCES := $(filter-out native/psc_test_main.cpp,$(shell find native ../common/source/ipc -type f \( -name '*.cpp' -o -name '*.c' \) | sort)) source/psc_log.cpp source/acpi/catalog_adapter.c ../common/source/platform/hz_platform.cpp
 OBJECTS := $(foreach src,$(SOURCES),$(BUILD)/$(subst ../common/,common/,$(src)).o)
-INCLUDES := -I../common/include -I$(DEVKITPRO)/libnx/include
+UACPI_SOURCES := $(wildcard ../../vendor/uacpi/source/*.c)
+UACPI_OBJECTS := $(patsubst ../../vendor/uacpi/source/%.c,$(BUILD)/uacpi/%.o,$(UACPI_SOURCES))
+OBJECTS += $(UACPI_OBJECTS)
+INCLUDES := -I../common/include -I../../vendor/uacpi/include -I$(DEVKITPRO)/libnx/include
 OPTIMIZATION := $(if $(filter release,$(VARIANT)),-O2,-Os)
 COMMON_FLAGS := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft $(OPTIMIZATION) -g \
     -Wall -Wextra -Werror -Wno-missing-field-initializers -fPIE -ffunction-sections -fdata-sections \
-    -fno-strict-aliasing -fwrapv -D__SWITCH__ -D_GNU_SOURCE $(INCLUDES)
+    -fno-strict-aliasing -fwrapv -D__SWITCH__ -D_GNU_SOURCE -DUACPI_REDUCED_HARDWARE $(INCLUDES)
+ifeq ($(KUMO_ACPI_PERMISSION_TEST),1)
+COMMON_FLAGS += -DKUMO_ACPI_PERMISSION_TEST
+endif
 ifneq ($(strip $(KUMO_NTP_SERVERS)),)
 COMMON_FLAGS += -DKUMO_NTP_SERVERS='"$(strip $(KUMO_NTP_SERVERS))"'
 endif
@@ -42,6 +48,10 @@ $(TARGET).kip: $(TARGET).elf psc.json
 $(TARGET).elf: $(OBJECTS)
 	@mkdir -p $(OUT)
 	$(CXX) $(LDFLAGS) $(OBJECTS) -L$(DEVKITPRO)/libnx/lib -lnx -o $@
+
+$(BUILD)/uacpi/%.o: ../../vendor/uacpi/source/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 define compile_source
 $(BUILD)/$(subst ../common/,common/,$(1)).o: $(1)

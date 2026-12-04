@@ -1,0 +1,61 @@
+--- a/libraries/libmesosphere/include/mesosphere/kern_k_io_pool.hpp
++++ b/libraries/libmesosphere/include/mesosphere/kern_k_io_pool.hpp
+@@ -41,6 +41,7 @@
+             void Finalize();
+ 
+             bool IsInitialized() const { return m_is_initialized; }
++            ams::svc::IoPoolType GetPoolType() const { return m_pool_type; }
+             static void PostDestroy(uintptr_t arg) { MESOSPHERE_UNUSED(arg); /* ... */ }
+ 
+             Result AddIoRegion(KIoRegion *region);
+--- a/libraries/libmesosphere/source/kern_k_io_pool.cpp
++++ b/libraries/libmesosphere/source/kern_k_io_pool.cpp
+@@ -45,8 +45,14 @@
+ 
+         #endif
+ 
+-        constexpr bool IsValidIoRegionImpl(ams::svc::IoPoolType pool_type, KPhysicalAddress address, size_t size) {
+-            /* NOTE: It seems likely this depends on pool type, but this isn't confirmable as of now. */
++        bool IsValidIoRegionImpl(ams::svc::IoPoolType pool_type, KPhysicalAddress address, size_t size) {
++            #if defined(ATMOSPHERE_BOARD_GENERIC_AARCH64)
++            if (pool_type == ams::svc::IoPoolType_Acpi) {
++                const auto &ged = ams::kern::board::generic::aarch64::g_ged_boot_info;
++                if (GetCurrentProcess().GetProgramId() != 0x0100000000000021ULL || ged.region_size == 0 || size != PageSize) return false;
++                return GetInteger(address) == (ged.region_base & ~(static_cast<u64>(PageSize) - 1));
++            }
++            #endif
+             MESOSPHERE_UNUSED(pool_type);
+ 
+             /* Check if the address/size falls within any allowable extents. */
+--- a/libraries/libmesosphere/source/svc/kern_svc_io_pool.cpp
++++ b/libraries/libmesosphere/source/svc/kern_svc_io_pool.cpp
+@@ -94,6 +94,12 @@
+                 /* Get the io pool. */
+                 KScopedAutoObject io_pool = handle_table.GetObject<KIoPool>(io_pool_handle);
+                 R_UNLESS(io_pool.IsNotNull(), svc::ResultInvalidHandle());
++                #if defined(ATMOSPHERE_BOARD_GENERIC_AARCH64)
++                if (io_pool->GetPoolType() == ams::svc::IoPoolType_Acpi) {
++                    R_UNLESS(GetCurrentProcess().GetProgramId() == 0x0100000000000021ULL, svc::ResultNotFound());
++                    R_UNLESS(mapping == ams::svc::MemoryMapping_IoRegister, svc::ResultInvalidEnumValue());
++                }
++                #endif
+ 
+                 /* Create the io region. */
+                 KIoRegion *io_region = KIoRegion::Create();
+--- a/libraries/libmesosphere/source/svc/kern_svc_interrupt_event.cpp
++++ b/libraries/libmesosphere/source/svc/kern_svc_interrupt_event.cpp
+@@ -37,7 +37,14 @@
+ 
+             /* Check whether the interrupt is allowed. */
+             auto &process = GetCurrentProcess();
++            #if defined(ATMOSPHERE_BOARD_GENERIC_AARCH64)
++            const auto &ged = ams::kern::board::generic::aarch64::g_ged_boot_info;
++            const bool psc_ged = process.GetProgramId() == 0x0100000000000021ULL && ged.region_size != 0 &&
++                interrupt_id == static_cast<int32_t>(ged.interrupt) && type == ams::svc::InterruptType_Edge;
++            R_UNLESS(process.IsPermittedInterrupt(interrupt_id) || psc_ged, svc::ResultNotFound());
++            #else
+             R_UNLESS(process.IsPermittedInterrupt(interrupt_id), svc::ResultNotFound());
++            #endif
+ 
+             /* Get the current handle table. */
+             auto &handle_table = process.GetHandleTable();

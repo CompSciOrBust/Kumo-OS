@@ -18,7 +18,11 @@ void GetModuleRequest(ModuleEntry *entry, PmState *out_state, PmFlagSet *out_fla
 void AcknowledgeModule(ModuleEntry *entry, bool has_state, PmState state);
 Handle GetControlEventHandle();
 Handle GetStateLockEventHandle();
-Result DispatchRequest(u32 state, u32 order, u32 flags);
+Result DispatchRequest(u32 state, u32 order, u32 flags, u64 *out_transition_id = nullptr);
+/* Success or timeout commits the transition to power-off. EndPowerOff releases
+ * the commitment if the firmware call returns. */
+Result BeginPowerOff(u64 transition_id, u64 start_tick, u64 timeout_ns);
+void EndPowerOff();
 Result GetResult();
 PmState GetState();
 Result Cancel();

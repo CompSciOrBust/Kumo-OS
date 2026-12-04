@@ -21,6 +21,7 @@ namespace kumo::platform {
     enum IoPool : u32 {
         IoPool_PciStorage = 0,
         IoPool_PciNetwork = 1,
+        IoPool_Acpi = 2,
     };
 
     struct PciHostInfo {

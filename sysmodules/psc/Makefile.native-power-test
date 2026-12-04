@@ -10,7 +10,7 @@ BUILD := build/native-power-test/$(VARIANT)
 OUT := out/native-power-test/$(VARIANT)
 TARGET := $(OUT)/psc
 
-SOURCES := $(filter-out native/psc_main.cpp,$(shell find native ../common/source/ipc -type f \( -name '*.cpp' -o -name '*.c' \) | sort)) source/psc_log.cpp
+SOURCES := $(filter-out native/psc_main.cpp native/psc_acpi.cpp,$(shell find native ../common/source/ipc -type f \( -name '*.cpp' -o -name '*.c' \) | sort)) source/psc_log.cpp
 OBJECTS := $(foreach src,$(SOURCES),$(BUILD)/$(subst ../common/,common/,$(src)).o)
 INCLUDES := -I../common/include -I$(DEVKITPRO)/libnx/include
 OPTIMIZATION := $(if $(filter release,$(VARIANT)),-O2,-Os)

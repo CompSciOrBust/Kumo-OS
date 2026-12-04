@@ -36,10 +36,28 @@ namespace ams::kern::board::generic::aarch64 {
         KBootPciMmioRange pci_mmio[MaxPciMmioRanges];
         u64 rng_seed_magic;
         u8 rng_seed[BootRngSeedSize];
+        u64 acpi_catalog_magic;
+        u64 acpi_catalog_size;
+        u64 ged_magic;
+        u64 ged_region_base;
+        u64 ged_region_size;
+        u32 ged_interrupt;
+        u8 ged_triggering, ged_polarity, ged_sharing, ged_reserved;
     };
 
     static_assert(offsetof(KBootParameters, rng_seed_magic) == 152);
-    static_assert(sizeof(KBootParameters) == 192);
+    static_assert(sizeof(KBootParameters) == 240);
+
+    constexpr inline size_t AcpiCatalogCapacity = 0x80000;
+    extern u8 g_acpi_catalog[AcpiCatalogCapacity];
+    extern size_t g_acpi_catalog_size;
+
+    struct GedBootInfo {
+        u64 region_base, region_size;
+        u32 interrupt;
+        u8 triggering, polarity, sharing;
+    };
+    extern GedBootInfo g_ged_boot_info;
 
     /* The PCI host, copied out of the boot parameters during early init. */
     struct PciHostInfo {

@@ -11,7 +11,9 @@ namespace ams::svc::board::generic::aarch64 {
         IoPoolType_PciStorage = 0,
         IoPoolType_PciNetwork = 1,
 
-        IoPoolType_Count      = 2,
+        IoPoolType_Acpi       = 2,
+
+        IoPoolType_Count      = 3,
     };
 
 }

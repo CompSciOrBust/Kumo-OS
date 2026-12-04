@@ -8,3 +8,6 @@
 [submodule "vendor/rapidjson"]
 	path = vendor/rapidjson
 	url = https://github.com/Tencent/rapidjson.git
+[submodule "vendor/uacpi"]
+	path = vendor/uacpi
+	url = https://github.com/uACPI/uACPI.git

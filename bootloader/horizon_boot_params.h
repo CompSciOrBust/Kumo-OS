@@ -5,6 +5,7 @@
 
 #define HORIZON_BOOT_RNG_SEED_MAGIC 0x48425030524e4731ULL  // "HBP0RNG1"
 #define HORIZON_BOOT_RNG_SEED_SIZE  32
+#define HORIZON_BOOT_GED_MAGIC 0x48425f4745443031ULL
 
 // PCI memory windows the kernel lets driver processes map, besides the ECAM itself.
 #define HORIZON_BOOT_PARAMS_MAX_PCI_MMIO  4
@@ -33,7 +34,16 @@ typedef struct {
     KBootPciMmioRange  pci_mmio[HORIZON_BOOT_PARAMS_MAX_PCI_MMIO];  // host bridge memory resources, from UEFI
     unsigned long long rng_seed_magic;    // set only after EFI_RNG_PROTOCOL succeeds
     unsigned char      rng_seed[HORIZON_BOOT_RNG_SEED_SIZE];
+    unsigned long long acpi_catalog_magic;
+    unsigned long long acpi_catalog_size;
+    // Optional, validated single-GED description. Zero magic means unavailable.
+    unsigned long long ged_magic;
+    unsigned long long ged_region_base;
+    unsigned long long ged_region_size;
+    unsigned int ged_interrupt;
+    unsigned char ged_triggering, ged_polarity, ged_sharing, ged_reserved;
 } KBootParameters;
 
 _Static_assert(__builtin_offsetof(KBootParameters, rng_seed_magic) == 152, "boot RNG marker offset");
-_Static_assert(sizeof(KBootParameters) == 192, "boot parameter size");
+_Static_assert(__builtin_offsetof(KBootParameters, ged_magic) == 208, "GED marker offset");
+_Static_assert(sizeof(KBootParameters) == 240, "boot parameter size");

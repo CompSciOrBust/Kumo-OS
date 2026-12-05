@@ -1,0 +1,69 @@
+DEVKITPRO ?= /opt/devkitpro
+export DEVKITPRO
+TOOLCHAIN := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
+CC := $(TOOLCHAIN)gcc
+CXX := $(TOOLCHAIN)g++
+HOSTCC ?= cc
+ELF2NSO := $(DEVKITPRO)/tools/bin/elf2nso
+NPDMTOOL := $(DEVKITPRO)/tools/bin/npdmtool
+HORIZON_MODULE_KIND := program
+VARIANT ?= release
+BUILD := build/native/$(VARIANT)
+OUT := out/nintendo_nx_arm64_armv8a/$(VARIANT)
+TARGET := $(OUT)/sqlite
+
+SQLITE_SOURCE := $(abspath ../../vendor/sqlite)
+SQLITE_BUILD := $(abspath $(BUILD)/sqlite)
+SQLITE_FILES := $(if $(wildcard $(SQLITE_SOURCE)/configure),$(addprefix $(SQLITE_SOURCE)/,$(shell git -C "$(SQLITE_SOURCE)" ls-files 2>/dev/null)))
+SOURCES := source/main.cpp $(wildcard ../common/source/ipc/*.cpp)
+OBJECTS := $(patsubst %.cpp,$(BUILD)/%.o,$(subst ../common/,common/,$(SOURCES))) $(BUILD)/sqlite3.o
+INCLUDES := -I../common/include -I$(SQLITE_BUILD) -I$(DEVKITPRO)/libnx/include
+OPTIMIZATION := $(if $(filter release,$(VARIANT)),-O2,-Os)
+COMMON_FLAGS := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft $(OPTIMIZATION) -g \
+    -Wall -Wextra -Werror -Wno-missing-field-initializers -fPIE -ffunction-sections -fdata-sections \
+    -fno-strict-aliasing -fwrapv -D__SWITCH__ -D_GNU_SOURCE $(INCLUDES)
+CXXFLAGS := $(COMMON_FLAGS) -std=gnu++23 -fno-exceptions -fno-rtti \
+    $(if $(filter crash-test,$(VARIANT)),-DHORIZON_SQLITE_CRASH_TEST)
+LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs -fPIE -march=armv8-a+crc+crypto -mtune=cortex-a57 \
+    -mtp=soft -Wl,-Map,$(TARGET).map -Wl,-z,relro,-z,now
+
+.PHONY: all clean
+all: $(TARGET).nso $(TARGET).npdm
+
+$(TARGET).nso: $(TARGET).elf
+	$(ELF2NSO) $< $@
+
+$(TARGET).npdm: sqlite.json
+	@mkdir -p $(OUT)
+	$(NPDMTOOL) $< $@
+
+$(TARGET).elf: $(OBJECTS)
+	@mkdir -p $(OUT)
+	$(CXX) $(LDFLAGS) $(OBJECTS) -L$(DEVKITPRO)/libnx/lib -lnx -lm -o $@
+
+$(SQLITE_BUILD)/generated.stamp: Makefile.native $(SQLITE_FILES)
+	@test -f "$(SQLITE_SOURCE)/configure" || { echo "Run git submodule update --init vendor/sqlite"; exit 1; }
+	@mkdir -p "$(SQLITE_BUILD)"
+	$(MAKE) -C "$(SQLITE_BUILD)" -f "$(SQLITE_SOURCE)/Makefile.linux-generic" \
+	    TOP="$(SQLITE_SOURCE)" CC="$(HOSTCC)" sqlite3.c
+	@touch $@
+
+$(SQLITE_BUILD)/sqlite3.h $(SQLITE_BUILD)/sqlite3.c: $(SQLITE_BUILD)/generated.stamp
+	@test -f $@
+
+$(BUILD)/sqlite3.o: $(SQLITE_BUILD)/sqlite3.c Makefile.native
+	$(CC) $(filter-out -Werror -Wall -Wextra,$(COMMON_FLAGS)) -std=gnu11 -MMD -MP 	    -DSQLITE_OS_OTHER=1 -DSQLITE_THREADSAFE=0 -DSQLITE_TEMP_STORE=3 	    -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL -DSQLITE_MAX_PAGE_COUNT=512 	    -DSQLITE_MAX_SQL_LENGTH=16384 -DSQLITE_MAX_LENGTH=1048576 -DSQLITE_MAX_ALLOCATION_SIZE=1048576 -c $< -o $@
+
+$(BUILD)/source/main.o: $(SQLITE_BUILD)/sqlite3.h
+
+$(BUILD)/%.o: %.cpp Makefile.native
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/common/%.o: ../common/%.cpp Makefile.native
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+
+-include $(OBJECTS:.o=.d)
+clean:
+	rm -rf $(BUILD) $(OUT)

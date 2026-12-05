@@ -2,6 +2,9 @@
 	path = vendor/atmosphere
 	url = https://github.com/Atmosphere-NX/Atmosphere.git
 	ignore = dirty
+[submodule "vendor/sqlite"]
+	path = vendor/sqlite
+	url = https://github.com/sqlite/sqlite.git
 [submodule "vendor/mbedtls"]
 	path = vendor/mbedtls
 	url = https://github.com/Mbed-TLS/mbedtls.git

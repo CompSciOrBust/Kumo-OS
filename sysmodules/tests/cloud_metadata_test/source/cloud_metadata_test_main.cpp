@@ -1,8 +1,11 @@
 #include <cloud_metadata/client.hpp>
+#include <cloud_metadata/aws_signing.hpp>
+#include <string>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
 #include <initializer_list>
+
 extern "C" {
 u32 __nx_applet_type = AppletType_None;
 
@@ -46,11 +49,28 @@ int main() {
         log("[cloud_test] FAIL connect\n");
         return 1;
     }
+
+    std::string authorization;
+    const std::string canonical = "GET\n/\nAction=ListUsers&Version=2010-05-08\n"
+                                  "content-type:application/x-www-form-urlencoded; charset=utf-8\n"
+                                  "host:iam.amazonaws.com\nx-amz-date:20150830T123600Z\n\n"
+                                  "content-type;host;x-amz-date\n"
+                                  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    if (!client::SignAwsV4("AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "20150830T123600Z",
+                           "us-east-1", "iam", canonical, "content-type;host;x-amz-date", authorization) ||
+        authorization != "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, "
+                         "SignedHeaders=content-type;host;x-amz-date, "
+                         "Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7") {
+        log("[cloud_test] FAIL sigv4\n");
+        ++failures;
+    }
+
     Protocol protocol{};
     if (R_FAILED(client::GetProtocol(service, protocol)) || protocol.major != 1) {
         log("[cloud_test] FAIL protocol\n");
         ++failures;
     }
+
     ProviderReply provider{};
     for (int i = 0; i < 100; ++i) {
         rc = client::GetProvider(service, provider);
@@ -80,21 +100,31 @@ int main() {
                 ++failures;
             }
         }
+
         rc = client::GetField(service, Field::Zone, buf, sizeof(buf), out);
         if (R_FAILED(rc) || out.status || std::string_view(buf, out.bytes_written) != "europe-west2-a") {
             log("[cloud_test] FAIL zone\n");
             ++failures;
         }
+
         rc = client::GetField(service, Field::Region, buf, sizeof(buf), out);
         if (R_FAILED(rc) || out.status || std::string_view(buf, out.bytes_written) != "europe-west2") {
             log("[cloud_test] FAIL region\n");
             ++failures;
         }
+
+        rc = client::GetAwsCredentials(service, buf, sizeof(buf), out);
+        if (R_SUCCEEDED(rc)) {
+            log("[cloud_test] FAIL gcp aws credentials\n");
+            ++failures;
+        }
+
         rc = client::GetGcpAccessToken(service, buf, 1, out);
         if (R_FAILED(rc) || out.status != 1 || out.required_bytes != 10 || out.bytes_written) {
             log("[cloud_test] FAIL small\n");
             ++failures;
         }
+
         rc = client::GetGcpAccessToken(service, buf, sizeof(buf), out);
         if (R_FAILED(rc) || out.status || std::string_view(buf, out.bytes_written) != "test-token" ||
             out.extra < 1) {
@@ -105,6 +135,41 @@ int main() {
         log("[cloud_test] PROVIDER AWS\n");
         char b[32]{};
         Output out{};
+
+        struct Check {
+            Field field;
+            const char *expected;
+        };
+
+        for (const auto &item : {Check{Field::InstanceId, "i-test"},
+                                 Check{Field::InstanceName, "aws-test-vm"}, Check{Field::Zone, "eu-west-2a"},
+                                 Check{Field::Region, "eu-west-2"}, Check{Field::PrivateIpv4, "10.2.3.4"}}) {
+            rc = client::GetField(service, item.field, b, sizeof(b), out);
+            if (R_FAILED(rc) || out.status || std::string_view(b, out.bytes_written) != item.expected) {
+                log("[cloud_test] FAIL aws field\n");
+                ++failures;
+            }
+        }
+
+        rc = client::GetAwsCredentials(service, b, 1, out);
+        if (R_FAILED(rc) || out.status != 1 || out.required_bytes <= 1 || out.bytes_written) {
+            log("[cloud_test] FAIL aws credentials small buffer\n");
+            ++failures;
+        }
+        char credentials[4096]{};
+        rc = client::GetAwsCredentials(service, credentials, sizeof(credentials), out);
+        if (R_FAILED(rc) || out.status || !out.extra ||
+            std::string_view(credentials, out.bytes_written).find("AKIDEXAMPLE") == std::string_view::npos) {
+            log("[cloud_test] FAIL aws credentials\n");
+            ++failures;
+        }
+
+        rc = client::GetAwsCredentials(service, credentials, sizeof(credentials), out);
+        if (R_FAILED(rc) || out.status || !out.extra) {
+            log("[cloud_test] FAIL aws credentials cache\n");
+            ++failures;
+        }
+
         rc = client::GetGcpAccessToken(service, b, sizeof(b), out);
         if (R_SUCCEEDED(rc)) {
             log("[cloud_test] FAIL aws token\n");
@@ -124,6 +189,7 @@ int main() {
         log("[cloud_test] FAIL detect state\n");
         ++failures;
     }
+
     serviceClose(&service);
     if (failures)
         log("[cloud_test] COMPLETE failures=1\n");

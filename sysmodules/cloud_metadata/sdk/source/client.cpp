@@ -27,4 +27,11 @@ Result GetGcpAccessToken(Service &s, void *buffer, size_t n, Output &out) {
                                 .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
                                 .buffers = {{buffer, n}});
 }
+
+Result GetAwsCredentials(Service &s, void *buffer, size_t n, Output &out) {
+    TokenRequest in{};
+    return serviceDispatchInOut(&s, 4, in, out,
+                                .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                                .buffers = {{buffer, n}});
+}
 } // namespace cloud_metadata::client

@@ -11,6 +11,7 @@ class Core {
     ProviderReply GetProvider();
     Error GetField(Field field, std::string &out);
     Error GetToken(std::string &out, std::uint32_t &remaining);
+    Error GetAwsCredentials(std::string &out, std::uint32_t &remaining);
 
   private:
     struct CachedField {
@@ -26,5 +27,8 @@ class Core {
     CachedField fields_[5];
     std::string token_;
     std::uint64_t refresh_at_ = 0;
+
+    std::string aws_credentials_;
+    std::uint64_t aws_refresh_at_ = 0;
 };
 } // namespace cloud_metadata

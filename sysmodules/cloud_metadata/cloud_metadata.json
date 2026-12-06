@@ -19,7 +19,8 @@
         "cld:meta"
     ],
     "service_access": [
-        "bsd:u"
+        "bsd:u",
+        "time:u"
     ],
     "kernel_capabilities": [
         {

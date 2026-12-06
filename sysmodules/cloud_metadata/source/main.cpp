@@ -5,6 +5,7 @@
 #include <switch.h>
 #include <cstring>
 #include <string>
+
 extern "C" {
 u32 __nx_applet_type = AppletType_None;
 
@@ -58,7 +59,10 @@ class Root final : public ServiceObject {
         static constexpr CommandTable commands({
             MakeCommand<Root, NoData, Protocol, 0, 0,
                         [](Root &, const NoData &, Protocol &out, Arguments<0, 0> &) -> Result {
-                            out = {1, 0, CapabilityInstanceFields | CapabilityGcpAccessToken, 0};
+                            out = {1, 1,
+                                   CapabilityInstanceFields | CapabilityGcpAccessToken |
+                                       CapabilityAwsCredentials,
+                                   0};
                             return 0;
                         }>(0),
             MakeCommand<Root, FieldRequest, Output, 0, 1,
@@ -84,6 +88,18 @@ class Root final : public ServiceObject {
                             CopyOutput(value, ttl, out, args.Out(0));
                             return 0;
                         }>(2, mapped),
+            MakeCommand<Root, TokenRequest, Output, 0, 1,
+                        [](Root &self, const TokenRequest &in, Output &out, Arguments<0, 1> &args) -> Result {
+                            if (in.flags || in.reserved)
+                                return Failure(Error::InvalidArgument);
+                            std::string value;
+                            u32 ttl = 0;
+                            auto e = self.core_->GetAwsCredentials(value, ttl);
+                            if (e != Error{})
+                                return Failure(e);
+                            CopyOutput(value, ttl, out, args.Out(0));
+                            return 0;
+                        }>(4, mapped),
             MakeCommand<Root, NoData, ProviderReply, 0, 0,
                         [](Root &self, const NoData &, ProviderReply &out, Arguments<0, 0> &) -> Result {
                             out = self.core_->GetProvider();

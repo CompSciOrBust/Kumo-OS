@@ -2,6 +2,7 @@
 #include "gcs_credentials.hpp"
 #include "gcs_signer.hpp"
 #include "server.hpp"
+#include "s3_backend.hpp"
 #include <curl/curl.h>
 #include <mbedtls/platform_time.h>
 #include <mbedtls/threading.h>
@@ -127,6 +128,7 @@ int main() {
         Log("[bucket] networking, time or cryptography initialization failed\n");
         return 1;
     }
+
     std::string text;
     bucket::Runtime runtime;
     const char *error = nullptr;
@@ -135,10 +137,21 @@ int main() {
         Log("[bucket] configuration unavailable or invalid\n");
         return 1;
     }
-    for (const auto &c : runtime.config.credentials) {
+
+    for (auto &c : runtime.config.credentials) {
         auto credential = std::make_unique<bucket::RuntimeCredential>();
         credential->name = c.name;
-        if (c.type == "gce_instance")
+        if (c.type == "ec2_instance" || c.type == "aws_access_key") {
+            std::string region;
+            for (const auto &b : runtime.config.buckets)
+                if (b.credential == c.name)
+                    region = b.region;
+
+            if (c.type == "aws_access_key")
+                credential->backend = std::make_unique<bucket::s3::Backend>(region, std::move(c.aws));
+            else
+                credential->backend = std::make_unique<bucket::s3::Backend>(region);
+        } else if (c.type == "gce_instance")
             credential->backend = std::make_unique<bucket::gcs::Backend>();
         else {
             bucket::gcs::ServiceAccount account;
@@ -156,8 +169,10 @@ int main() {
         }
         runtime.credentials.push_back(std::move(credential));
     }
+
     for (volatile char &c : text)
         c = 0;
+
     static kumo::ipc::ObjectServer server({32, 32, 64});
     const Result rc = server.Register({"bucket", 16, &runtime, [](void *p) {
                                            return bucket::OpenRoot(static_cast<bucket::Runtime *>(p));

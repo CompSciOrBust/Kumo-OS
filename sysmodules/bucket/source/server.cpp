@@ -85,6 +85,7 @@ class ReadStream final : public ServiceObject {
                             }
                             return 0;
                         }>(0, mapped),
+
             MakeCommand<ReadStream, NoData, NoData, 0, 0,
                         [](ReadStream &self, const NoData &, NoData &, Arguments<0, 0> &) -> Result {
                             std::scoped_lock lock(self.mutex_);
@@ -113,6 +114,8 @@ class WriteStream final : public ServiceObject {
           credential_(credential) {}
 
     ~WriteStream() override {
+        std::scoped_lock network(credential_->mutex);
+        credential_->backend->DiscardUpload(session_);
         ReleaseSlot();
     }
 
@@ -153,6 +156,7 @@ class WriteStream final : public ServiceObject {
                             }
                             return 0;
                         }>(0, mapped),
+
             MakeCommand<WriteStream, NoData, wire::Reply, 0, 1,
                         [](WriteStream &self, const NoData &, wire::Reply &out,
                            Arguments<0, 1> &args) -> Result {
@@ -179,11 +183,14 @@ class WriteStream final : public ServiceObject {
                             self.ReleaseSlot();
                             return 0;
                         }>(1, mapped),
+
             MakeCommand<WriteStream, NoData, NoData, 0, 0,
                         [](WriteStream &self, const NoData &, NoData &, Arguments<0, 0> &) -> Result {
                             std::scoped_lock lock(self.mutex_);
                             self.closed_ = true;
                             self.pending_.clear();
+                            std::scoped_lock network(self.credential_->mutex);
+                            self.credential_->backend->DiscardUpload(self.session_);
                             self.ReleaseSlot();
                             return 0;
                         }>(2),
@@ -224,6 +231,7 @@ class Bucket final : public ServiceObject {
                                 PutMetadata(metadata, args.Out(0), out);
                             return 0;
                         }>(0, mapped),
+
             MakeCommand<Bucket, wire::ReadOptions, wire::Reply, 2, 1,
                         [](Bucket &self, const wire::ReadOptions &in, wire::Reply &out,
                            Arguments<2, 1> &args) -> Result {
@@ -252,6 +260,7 @@ class Bucket final : public ServiceObject {
                             args.ReturnObject(std::move(object));
                             return 0;
                         }>(1, mapped),
+
             MakeCommand<Bucket, wire::WriteOptions, wire::Reply, 3, 0,
                         [](Bucket &self, const wire::WriteOptions &in, wire::Reply &,
                            Arguments<3, 0> &args) -> Result {
@@ -262,7 +271,7 @@ class Bucket final : public ServiceObject {
                                 !ValidKey(key.data(), key.size()) ||
                                 (args.In(1).GetSize() > MaxContentType) ||
                                 (args.In(2).GetSize() > MaxRevision) ||
-                                (in.condition == 2 && !gcs::ValidGeneration(rev)) ||
+                                (in.condition == 2 && (rev.empty() || !ValidUtf8(rev.data(), rev.size()))) ||
                                 (in.condition != 2 && !rev.empty())) {
                                 return MAKERESULT(491, static_cast<u32>(Error::InvalidArgument));
                             }
@@ -289,6 +298,7 @@ class Bucket final : public ServiceObject {
                             args.ReturnObject(std::move(object));
                             return 0;
                         }>(2, mapped),
+
             MakeCommand<Bucket, NoData, wire::Reply, 2, 0,
                         [](Bucket &self, const NoData &, wire::Reply &out, Arguments<2, 0> &args) -> Result {
                             auto key = Snapshot(args.In(0), MaxKey), rev = Snapshot(args.In(1), MaxRevision);
@@ -301,6 +311,7 @@ class Bucket final : public ServiceObject {
                                 static_cast<u32>(self.credential_->backend->Delete(self.name_, key, rev));
                             return 0;
                         }>(3, mapped),
+
             MakeCommand<Bucket, wire::ListOptions, wire::Reply, 2, 1,
                         [](Bucket &self, const wire::ListOptions &in, wire::Reply &out,
                            Arguments<2, 1> &args) -> Result {
@@ -369,6 +380,7 @@ class Root final : public ServiceObject {
                             out = {ProtocolMajor, ProtocolMinor, MaxBlock, MaxKey};
                             return 0;
                         }>(0),
+
             MakeCommand<Root, NoData, wire::Reply, 1, 0,
                         [](Root &self, const NoData &, wire::Reply &, Arguments<1, 0> &args) -> Result {
                             auto name = Snapshot(args.In(0), MaxLogicalName);

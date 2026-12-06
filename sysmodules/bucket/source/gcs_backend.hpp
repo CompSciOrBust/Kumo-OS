@@ -15,6 +15,10 @@ struct ObjectMetadata {
 class Backend {
   public:
     virtual ~Backend() = default;
+
+    // Release provider-local buffering when a write handle is abandoned.
+    virtual void DiscardUpload(std::string_view) {}
+
     Backend() = default;
 
     explicit Backend(ServiceAccount account) : token_(std::move(account)) {}

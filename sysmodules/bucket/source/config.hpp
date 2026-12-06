@@ -1,5 +1,6 @@
 #pragma once
 
+#include "s3_credentials.hpp"
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -7,10 +8,11 @@
 namespace bucket {
 struct CredentialConfig {
     std::string name, path, type;
+    s3::Credentials aws;
 };
 
 struct BucketConfig {
-    std::string name, provider_bucket, credential;
+    std::string name, provider_bucket, credential, provider, region;
 };
 
 struct Config {

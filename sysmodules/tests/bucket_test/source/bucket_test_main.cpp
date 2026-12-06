@@ -2,6 +2,7 @@
 #include <bucket/protocol.hpp>
 #include <cstdio>
 #include <cstring>
+
 extern "C" {
 u32 __nx_applet_type = AppletType_None;
 
@@ -58,6 +59,33 @@ int main() {
         }
         if (R_SUCCEEDED(rc)) {
             bucket::wire::Reply result{};
+            // Cloud detection, DHCP and SNTP finish asynchronously after service registration.
+            // Probe without mutation until credentials and verified HTTPS are usable.
+            static unsigned char readiness[2048];
+            constexpr char readiness_key[] = "codex-bucket-test/readiness";
+            bool ready = false;
+            for (unsigned attempt = 0; attempt < 120; ++attempt) {
+                rc = bucket::client::Stat(store, readiness_key, sizeof(readiness_key) - 1, readiness,
+                                          sizeof(readiness), result);
+                if (R_SUCCEEDED(rc) && (result.error == static_cast<u32>(bucket::Error::NotFound) ||
+                                        result.error == static_cast<u32>(bucket::Error::Ok))) {
+                    ready = true;
+                    break;
+                }
+                if (R_FAILED(rc) || (result.error != static_cast<u32>(bucket::Error::Unavailable) &&
+                                     result.error != static_cast<u32>(bucket::Error::Unauthenticated)))
+                    break;
+                svcSleepThread(500000000);
+            }
+            if (!ready) {
+                char diagnostic[128];
+                std::snprintf(diagnostic, sizeof(diagnostic),
+                              "[bucket_test] FAIL readiness rc=0x%x error=%u\n", rc, result.error);
+                log(diagnostic);
+                ++failures;
+            } else
+                log("[bucket_test] provider ready\n");
+
             char output[64]{};
             bucket::wire::ListOptions invalid{0, 0};
             rc = bucket::client::List(store, "", 0, "", 0, invalid, output, sizeof(output), result);
@@ -65,6 +93,7 @@ int main() {
                 log("[bucket_test] FAIL list validation\n");
                 ++failures;
             }
+
             bucket::wire::WriteOptions too_large{bucket::MaxObjectBytes + 1, 0, 0};
             Service stream{};
             rc = bucket::client::BeginWrite(store, "object", 6, "", 0, "", 0, too_large, stream);
@@ -73,6 +102,7 @@ int main() {
                 serviceClose(&stream);
                 ++failures;
             }
+
             u64 nonce[2]{};
             randomGet(nonce, sizeof(nonce));
             char prefix[80], object_key[96], empty_key[96];
@@ -84,7 +114,7 @@ int main() {
             log("\n");
             std::snprintf(object_key, sizeof(object_key), "%sobject", prefix);
             std::snprintf(empty_key, sizeof(empty_key), "%sempty", prefix);
-            constexpr size_t total = 300000;
+            constexpr size_t total = 9 * 1024 * 1024;
             static char block[32768];
             static unsigned char metadata[2048];
             for (size_t i = 0; i < sizeof(block); ++i)
@@ -115,12 +145,36 @@ int main() {
                 }
                 serviceClose(&stream);
             }
+
             rc = bucket::client::Stat(store, object_key, std::strlen(object_key), metadata, sizeof(metadata),
                                       result);
             if (R_FAILED(rc) || result.error) {
                 log("[bucket_test] FAIL stat\n");
                 ++failures;
             }
+
+            // Construct a syntactically valid, mismatching provider revision from Stat.
+            char revision[bucket::MaxRevision]{};
+            char wrong_revision[bucket::MaxRevision]{};
+            size_t wrong_revision_size = 0;
+            if (R_SUCCEEDED(rc) && !result.error) {
+                u32 lengths[3];
+                std::memcpy(lengths, metadata + 8, sizeof(lengths));
+                if (lengths[2] && lengths[2] <= sizeof(wrong_revision) &&
+                    20ULL + lengths[0] + lengths[1] + lengths[2] <= sizeof(metadata)) {
+                    wrong_revision_size = lengths[2];
+                    std::memcpy(revision, metadata + 20 + lengths[0] + lengths[1], lengths[2]);
+                    std::memcpy(wrong_revision, revision, lengths[2]);
+                    for (size_t i = 0; i < wrong_revision_size; ++i) {
+                        if ((wrong_revision[i] >= '0' && wrong_revision[i] <= '9') ||
+                            (wrong_revision[i] >= 'a' && wrong_revision[i] <= 'f')) {
+                            wrong_revision[i] = wrong_revision[i] == '9' ? '8' : '9';
+                            break;
+                        }
+                    }
+                }
+            }
+
             bucket::wire::ReadOptions read_options{0, UINT64_MAX, 0, 0};
             rc = bucket::client::BeginRead(store, object_key, std::strlen(object_key), "", 0, read_options,
                                            metadata, sizeof(metadata), result, stream);
@@ -153,6 +207,7 @@ int main() {
                 }
                 serviceClose(&stream);
             }
+
             bucket::wire::WriteOptions zero{0, 1, 0};
             rc = bucket::client::BeginWrite(store, empty_key, std::strlen(empty_key), "", 0, "", 0, zero,
                                             stream);
@@ -167,6 +222,7 @@ int main() {
                 }
                 serviceClose(&stream);
             }
+
             rc = bucket::client::BeginWrite(store, empty_key, std::strlen(empty_key), "", 0, "", 0, zero,
                                             stream);
             if (R_FAILED(rc)) {
@@ -180,11 +236,13 @@ int main() {
                 }
                 serviceClose(&stream);
             }
+
             rc = bucket::client::Delete(store, empty_key, std::strlen(empty_key), "", 0, result);
             if (R_FAILED(rc) || result.error) {
                 log("[bucket_test] FAIL empty delete\n");
                 ++failures;
             }
+
             bucket::wire::ListOptions list_options{10, 0};
             rc = bucket::client::List(store, prefix, std::strlen(prefix), "", 0, list_options, metadata,
                                       sizeof(metadata), result);
@@ -192,11 +250,34 @@ int main() {
                 log("[bucket_test] FAIL list\n");
                 ++failures;
             }
-            rc = bucket::client::Delete(store, object_key, std::strlen(object_key), "999", 3, result);
+
+            // Revision conditions must be checked atomically by the provider at commit.
+            bucket::wire::WriteOptions matching{0, 2, 0};
+            for (unsigned attempt = 0; attempt < 2 && wrong_revision_size; ++attempt) {
+                const char *expected = attempt ? revision : wrong_revision;
+                rc = bucket::client::BeginWrite(store, object_key, std::strlen(object_key), "", 0, expected,
+                                                wrong_revision_size, matching, stream);
+                if (R_FAILED(rc)) {
+                    log("[bucket_test] FAIL conditional begin\n");
+                    ++failures;
+                    continue;
+                }
+                rc = bucket::client::Commit(stream, metadata, sizeof(metadata), result);
+                const auto expected_error = attempt ? bucket::Error::Ok : bucket::Error::PreconditionFailed;
+                if (R_FAILED(rc) || result.error != static_cast<u32>(expected_error)) {
+                    log("[bucket_test] FAIL conditional commit\n");
+                    ++failures;
+                }
+                serviceClose(&stream);
+            }
+
+            rc = bucket::client::Delete(store, object_key, std::strlen(object_key), wrong_revision,
+                                        wrong_revision_size, result);
             if (R_FAILED(rc) || result.error != static_cast<u32>(bucket::Error::PreconditionFailed)) {
                 log("[bucket_test] FAIL condition\n");
                 ++failures;
             }
+
             rc = bucket::client::Delete(store, object_key, std::strlen(object_key), "", 0, result);
             if (R_FAILED(rc) || result.error) {
                 log("[bucket_test] FAIL delete\n");

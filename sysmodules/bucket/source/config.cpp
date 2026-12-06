@@ -1,8 +1,8 @@
 #include "config.hpp"
-#include <bucket/protocol.hpp>
-#include <rapidjson/document.h>
 #include <algorithm>
+#include <bucket/protocol.hpp>
 #include <cstring>
+#include <rapidjson/document.h>
 
 namespace bucket {
 
@@ -65,6 +65,7 @@ bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&e
         !doc["credentials"].IsArray() || doc["buckets"].Empty() || doc["credentials"].Empty() ||
         doc["buckets"].Size() > 32 || doc["credentials"].Size() > 32)
         return false;
+
     Config candidate;
     for (auto &v : doc["credentials"].GetArray()) {
         CredentialConfig c;
@@ -74,7 +75,16 @@ bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&e
         if (c.type == "gcs_service_account_file") {
             if (!Fields(v, {"name", "type", "path"}) || !String(v, "path", c.path, 128) || !Path(c.path))
                 return false;
-        } else if (c.type == "gce_instance") {
+        } else if (c.type == "aws_access_key") {
+            const bool session = v.HasMember("session_token");
+            if (!(session ? Fields(v, {"name", "type", "access_key_id", "secret_access_key", "session_token"})
+                          : Fields(v, {"name", "type", "access_key_id", "secret_access_key"})) ||
+                !String(v, "access_key_id", c.aws.access_key_id, 128) ||
+                !String(v, "secret_access_key", c.aws.secret_access_key, 128) ||
+                (session && !String(v, "session_token", c.aws.session_token, 8192)) ||
+                !s3::ValidCredentials(c.aws))
+                return false;
+        } else if (c.type == "gce_instance" || c.type == "ec2_instance") {
             if (!Fields(v, {"name", "type"}))
                 return false;
         } else
@@ -84,12 +94,15 @@ bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&e
                 return false;
         candidate.credentials.push_back(c);
     }
+
     for (auto &v : doc["buckets"].GetArray()) {
         BucketConfig b;
-        std::string provider;
-        if (!Fields(v, {"name", "provider", "bucket", "credential"}) ||
+
+        if (!v.IsObject() || !String(v, "provider", b.provider, 16) ||
+            !(b.provider == "gcs" ? Fields(v, {"name", "provider", "bucket", "credential"})
+                                  : b.provider == "s3" &&
+                                        Fields(v, {"name", "provider", "bucket", "credential", "region"})) ||
             !String(v, "name", b.name, MaxLogicalName) || !ValidLogicalName(b.name.data(), b.name.size()) ||
-            !String(v, "provider", provider, 16) || provider != "gcs" ||
             !String(v, "bucket", b.provider_bucket, 222) ||
             !String(v, "credential", b.credential, MaxLogicalName))
             return false;
@@ -99,8 +112,31 @@ bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&e
         if (std::none_of(candidate.credentials.begin(), candidate.credentials.end(),
                          [&](const CredentialConfig &c) { return c.name == b.credential; }))
             return false;
+        const auto &credential =
+            *std::find_if(candidate.credentials.begin(), candidate.credentials.end(),
+                          [&](const CredentialConfig &c) { return c.name == b.credential; });
+        if ((b.provider == "s3") !=
+            (credential.type == "ec2_instance" || credential.type == "aws_access_key"))
+            return false;
+        if (b.provider == "s3") {
+            if (!String(v, "region", b.region, 64) || b.provider_bucket.size() < 3 ||
+                b.provider_bucket.size() > 63)
+                return false;
+            for (char c : b.region)
+                if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+                    return false;
+            for (char c : b.provider_bucket)
+                if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+                    return false;
+            // One regional backend per credential; use distinct names for multiple
+            // regions.
+            for (const auto &existing : candidate.buckets)
+                if (existing.credential == b.credential && existing.region != b.region)
+                    return false;
+        }
         candidate.buckets.push_back(b);
     }
+
     out = std::move(candidate);
     error = nullptr;
     return true;

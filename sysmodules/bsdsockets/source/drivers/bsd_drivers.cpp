@@ -18,6 +18,7 @@ namespace kumo::horizon::hznet::drivers {
         constexpr const Driver Drivers[] = {
             { "virtio-net", virtio_net::Probe },
             { "gvnic",      gvnic::Probe      },
+            { "ena",        ena::Probe        },
         };
 
         /* Shared by every driver, since in practice a machine has one kind of NIC. Sized for the */

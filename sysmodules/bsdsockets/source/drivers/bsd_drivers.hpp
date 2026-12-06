@@ -16,6 +16,7 @@ namespace kumo::horizon::hznet::drivers {
 
     namespace virtio_net { ::Result Probe(); }
     namespace gvnic      { ::Result Probe(); }
+    namespace ena        { ::Result Probe(); }
 
     /* The memory every driver takes its rings and frame buffers from (see DmaArenaSize in */
     /* bsd_drivers.cpp). Only probes allocate from it; whatever a probe takes, it keeps, even */

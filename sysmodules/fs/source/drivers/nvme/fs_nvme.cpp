@@ -278,15 +278,20 @@ namespace kumo::horizon::hzfs::drivers::nvme {
 
             /* Read the controller's capabilities. */
             const u64 cap = this->ReadRegister<u64>(Reg_Cap);
+            Log("[fs] nvme: CAP=0x%016llx BAR=%zu bytes\n", static_cast<unsigned long long>(cap), bar_size);
             const u32 max_queue_entries = static_cast<u32>(cap & 0xFFFF) + 1;
             const u32 timeout_500ms     = static_cast<u32>((cap >> 24) & 0xFF);
             const u32 min_page_shift    = 12 + static_cast<u32>((cap >> 48) & 0xF);
             m_doorbell_stride = 4u << ((cap >> 32) & 0xF);
             m_timeout_ticks         = armGetSystemTickFreq() * (500 * std::max<u32>(timeout_500ms, 1) + 5000) / 1000;
 
-            /* We use 4 KiB pages and fixed queue sizes. */
+            /* We use 4 KiB pages and bounded queue sizes. */
             KUMO_UNLESS(min_page_shift == 12,                kumo::KernelError(127));
-            KUMO_UNLESS(max_queue_entries >= IoQueueEntries, kumo::KernelError(127));
+            KUMO_UNLESS(max_queue_entries >= 2, kumo::KernelError(127));
+            /* Nitro EBS controllers can expose only 32 entries. Our page buffers
+             * are upper bounds; use the controller's advertised queue capacity. */
+            const u16 admin_entries = static_cast<u16>(std::min<u32>(AdminQueueEntries, max_queue_entries));
+            const u16 io_entries = static_cast<u16>(std::min<u32>(IoQueueEntries, max_queue_entries));
             KUMO_UNLESS(bar_size >= Reg_Doorbells + 4 * m_doorbell_stride, kumo::KernelError(127));
 
             /* Reset the controller. */
@@ -294,8 +299,8 @@ namespace kumo::horizon::hzfs::drivers::nvme {
             KUMO_TRY(this->WaitReady(false));
 
             /* Give it the admin queues and enable it. */
-            this->SetupQueue(std::addressof(m_admin), 0, g_admin_sq_memory, g_admin_cq_memory, AdminQueueEntries);
-            this->WriteRegister<u32>(Reg_Aqa, (static_cast<u32>(AdminQueueEntries - 1) << 16) | (AdminQueueEntries - 1));
+            this->SetupQueue(std::addressof(m_admin), 0, g_admin_sq_memory, g_admin_cq_memory, admin_entries);
+            this->WriteRegister<u32>(Reg_Aqa, (static_cast<u32>(admin_entries - 1) << 16) | (admin_entries - 1));
             this->WriteRegister<u64>(Reg_Asq, admin_sq_physical);
             this->WriteRegister<u64>(Reg_Acq, admin_cq_physical);
             this->WriteRegister<u32>(Reg_Cc, Cc_IoSqEntrySize | Cc_IoCqEntrySize | Cc_Enable);
@@ -320,6 +325,7 @@ namespace kumo::horizon::hzfs::drivers::nvme {
             std::memcpy(std::addressof(namespace_size), g_transfer_memory, sizeof(namespace_size));
             const u8 format_index = g_transfer_memory[26] & 0xF;
             const u8 lba_shift    = g_transfer_memory[128 + 4 * format_index + 2];
+            Log("[fs] nvme: namespace LBA shift=%u\n", lba_shift);
             KUMO_UNLESS(9 <= lba_shift && (1u << lba_shift) <= blockdev::MaxBlockSize, kumo::KernelError(127));
 
             m_block_size  = 1u << lba_shift;
@@ -334,12 +340,12 @@ namespace kumo::horizon::hzfs::drivers::nvme {
                 KUMO_TRY(this->Execute(std::addressof(m_admin), std::addressof(command)));
             }
 
-            this->SetupQueue(std::addressof(m_io), IoQueueId, g_io_sq_memory, g_io_cq_memory, IoQueueEntries);
+            this->SetupQueue(std::addressof(m_io), IoQueueId, g_io_sq_memory, g_io_cq_memory, io_entries);
             {
                 SubmissionEntry command = {};
                 command.opcode = Admin_CreateIoCq;
                 command.prp1   = io_cq_physical;
-                command.cdw10  = (static_cast<u32>(IoQueueEntries - 1) << 16) | IoQueueId;
+                command.cdw10  = (static_cast<u32>(io_entries - 1) << 16) | IoQueueId;
                 command.cdw11  = 1;     /* physically contiguous, interrupts disabled */
                 KUMO_TRY(this->Execute(std::addressof(m_admin), std::addressof(command)));
             }
@@ -347,7 +353,7 @@ namespace kumo::horizon::hzfs::drivers::nvme {
                 SubmissionEntry command = {};
                 command.opcode = Admin_CreateIoSq;
                 command.prp1   = io_sq_physical;
-                command.cdw10  = (static_cast<u32>(IoQueueEntries - 1) << 16) | IoQueueId;
+                command.cdw10  = (static_cast<u32>(io_entries - 1) << 16) | IoQueueId;
                 command.cdw11  = (static_cast<u32>(IoQueueId) << 16) | 1;   /* its completion queue; physically contiguous */
                 KUMO_TRY(this->Execute(std::addressof(m_admin), std::addressof(command)));
             }

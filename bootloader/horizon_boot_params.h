@@ -42,8 +42,9 @@ typedef struct {
     unsigned long long ged_region_size;
     unsigned int ged_interrupt;
     unsigned char ged_triggering, ged_polarity, ged_sharing, ged_reserved;
+    unsigned int uart_16550_stride;  // zero for PL011, otherwise byte spacing between 16550 registers
 } KBootParameters;
 
 _Static_assert(__builtin_offsetof(KBootParameters, rng_seed_magic) == 152, "boot RNG marker offset");
 _Static_assert(__builtin_offsetof(KBootParameters, ged_magic) == 208, "GED marker offset");
-_Static_assert(sizeof(KBootParameters) == 240, "boot parameter size");
+_Static_assert(__builtin_offsetof(KBootParameters, uart_16550_stride) == 240, "16550 stride offset");

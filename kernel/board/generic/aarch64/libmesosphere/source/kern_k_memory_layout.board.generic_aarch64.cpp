@@ -26,6 +26,7 @@ namespace ams::kern {
 
     namespace board::generic::aarch64 {
         constinit u32 g_uart_clock_hz = 0;
+        constinit u32 g_uart_16550_stride = 0;
         constinit PciHostInfo g_pci_host_info = {};
         constinit u32 g_boot_cpu_count = 0;
         constinit u8 g_acpi_catalog[AcpiCatalogCapacity] = {};
@@ -41,6 +42,7 @@ namespace ams::kern {
             const auto *p = reinterpret_cast<const KBootParameters *>(BootParamsPhysAddr);
             MESOSPHERE_INIT_ABORT_UNLESS(p->magic == BootParamsMagic);
             g_uart_clock_hz = p->uart_clock_hz;
+            g_uart_16550_stride = p->uart_16550_stride;
 
             /* An experimental firmware candidate only; no access is granted here. */
             if (p->ged_magic == 0x48425f4745443031ULL && p->ged_region_size != 0 &&

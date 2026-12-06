@@ -1,0 +1,48 @@
+From: HorizonUEFI
+Subject: [PATCH] kern: size generic AArch64 device mappings once
+
+The miscellaneous virtual-region sizing triples all device mappings to
+provide room for placement and guards. EC2 can report a roughly 254 MiB
+GIC redistributor aperture, turning this into a 764 MiB allocation in a
+1 GiB kernel region. Its randomized placement search can loop forever
+when the kernel image divides that region into smaller holes.
+
+Keep the extra space for per-device padding and count firmware MMIO
+apertures once on the generic board.
+
+--- a/mesosphere/kernel/source/arch/arm64/init/kern_init_core.cpp
++++ b/mesosphere/kernel/source/arch/arm64/init/kern_init_core.cpp
+@@ -377,6 +377,8 @@
+             /* Each core has a one page stack for all three stack types (Main, Idle, Exception). */
+             misc_region_needed_size = cpu::NumCores * (3 * (PageSize + PageSize));
+ 
++            size_t auto_map_device_size = 0;
++
+             /* Account for each auto-map device. */
+             for (const auto &region : KMemoryLayout::GetPhysicalMemoryRegionTree()) {
+                 if (region.HasTypeAttribute(KMemoryRegionAttr_ShouldKernelMap)) {
+@@ -387,7 +389,7 @@
+                     const auto aligned_start     = util::AlignDown(region.GetAddress(), PageSize);
+                     const auto aligned_end       = util::AlignUp(region.GetLastAddress(), PageSize);
+                     const size_t cur_region_size = aligned_end - aligned_start;
+-                    misc_region_needed_size += cur_region_size;
++                    auto_map_device_size += cur_region_size;
+ 
+                     /* Account for alignment requirements. */
+                     const size_t min_align = std::min<size_t>(util::GetAlignment(cur_region_size), util::GetAlignment(aligned_start));
+@@ -398,8 +400,14 @@
+             /* Account for the unknown debug region. */
+             misc_region_needed_size += GetMiscUnknownDebugRegionSize();
+ 
+-            /* Multiply the needed size by three, to account for the need for guard space. */
++            /* Reserve extra space for alignment, guards and randomized placement. */
+             misc_region_needed_size *= 3;
++            #if !defined(ATMOSPHERE_BOARD_GENERIC_AARCH64)
++            auto_map_device_size *= 3;
++            #endif
++            /* On the generic board, firmware can describe large MMIO apertures. The
++               reservation above covers per-device padding without tripling the mappings. */
++            misc_region_needed_size += auto_map_device_size;
+         }
+ 
+         /* Decide on the actual size for the misc region. */

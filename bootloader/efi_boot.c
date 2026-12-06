@@ -91,6 +91,10 @@ static void parse_madt(void *madt_ptr, KBootParameters *params) {
 static void parse_spcr(void *spcr_ptr, KBootParameters *params) {
     ACPI_SPCR *spcr = (ACPI_SPCR *)spcr_ptr;
     params->uart_base = spcr->base_address.address;
+    // SPCR types 0 and 1 are the full and subset 16550 interfaces.
+    if (spcr->interface_type == 0 || spcr->interface_type == 1) {
+        params->uart_16550_stride = spcr->base_address.access_size == 3 ? 4 : 1;
+    }
     params->uart_clock_hz = (spcr->header.revision >= 3) ? spcr->uart_clock_hz : 24000000;
 }
 
@@ -246,6 +250,7 @@ static EFI_STATUS setup_boot_params(EFI_BOOT_SERVICES *BS, void *acpi,
     p->gic_redistributor_size  = 0;
     p->uart_base               = 0;
     p->uart_clock_hz           = 0;
+    p->uart_16550_stride       = 0;
     p->cpu_count               = 0;
     p->pci_ecam_base           = 0;
     p->pci_start_bus           = 0;
@@ -316,6 +321,7 @@ static EFI_STATUS setup_boot_params(EFI_BOOT_SERVICES *BS, void *acpi,
     print_hex_labeled(console, "GIC redis:", p->gic_redistributor_base);
     print_hex_labeled(console, "GIC rdsz:", p->gic_redistributor_size);
     print_hex_labeled(console, "UART:", p->uart_base);
+    print_hex_labeled(console, "16550 stride:", p->uart_16550_stride);
     print_hex_labeled(console, "CPUs:", p->cpu_count);
     print_hex_labeled(console, "PMU irq:", p->pmu_interrupt);
     print_hex_labeled(console, "DRAM size:", p->dram_size);

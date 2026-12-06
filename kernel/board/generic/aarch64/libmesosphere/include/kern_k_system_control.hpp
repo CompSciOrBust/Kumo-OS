@@ -43,10 +43,11 @@ namespace ams::kern::board::generic::aarch64 {
         u64 ged_region_size;
         u32 ged_interrupt;
         u8 ged_triggering, ged_polarity, ged_sharing, ged_reserved;
+        u32 uart_16550_stride;
     };
 
     static_assert(offsetof(KBootParameters, rng_seed_magic) == 152);
-    static_assert(sizeof(KBootParameters) == 240);
+    static_assert(offsetof(KBootParameters, uart_16550_stride) == 240);
 
     constexpr inline size_t AcpiCatalogCapacity = 0x80000;
     extern u8 g_acpi_catalog[AcpiCatalogCapacity];

@@ -1,5 +1,6 @@
 #pragma once
 #include <kumo/fs/storage.hpp>
+#include <kumo/mutex.hpp>
 #include <array>
 #include <memory>
 
@@ -33,14 +34,19 @@ public:
         Result GetSize(u64 &size) override;
         Result Flush() override { return data_.Flush(); }
         Result QueryRange(s64 offset, s64 size, RangeInfo &info) override;
-        Result Invalidate(s64 offset, s64 size) override { return data_.Invalidate(offset, size); }
+        Result Invalidate(s64 offset, s64 size) override;
 
     private:
         friend class PlaintextNca;
+        static constexpr size_t MaxIntegrityLayers = 6;
         struct Layer {
             u64 offset;
             u64 size;
             size_t block_size;
+        };
+        struct CachedHashBlock {
+            std::unique_ptr<std::byte[]> bytes;
+            u64 index = UINT64_MAX;
         };
         Result ReadIntegrityBlock(size_t level, u64 index, std::span<std::byte> block);
         class VerifiedView;
@@ -49,7 +55,9 @@ public:
         std::unique_ptr<Storage> mapped_input_;
         std::unique_ptr<detail::NcaMapping> compression_;
         StorageSlice data_;
-        std::array<Layer, 6> layers_{};
+        std::array<Layer, MaxIntegrityLayers> layers_{};
+        kumo::Mutex integrity_mutex_;
+        std::array<CachedHashBlock, MaxIntegrityLayers - 1> cached_hash_blocks_{};
         std::array<std::byte, 32> master_hash_{};
         size_t layer_count_ = 0;
         std::unique_ptr<std::byte[]> hashes_;
@@ -65,6 +73,7 @@ public:
 
     // The backing storage must outlive both the reader and its open sections.
     // Reads authenticate complete blocks before copying the requested bytes.
+    // Invalidate the section to force fresh reads of cached IVFC hash blocks.
     Result OpenSection(u32 index, Limits limits, Section &section) const;
 
 private:

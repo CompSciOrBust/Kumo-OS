@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <mutex>
 #include <utility>
 
 namespace kumo::fs {
@@ -12,6 +13,8 @@ using detail::LoadLittleEndian;
 constexpr u64 FirstSectionOffset = 0xc00;
 constexpr size_t FsHeaderSize = 0x200;
 constexpr size_t HashSize = 32;
+// One cached block per parent level, up to 160 KiB per open section.
+constexpr size_t MaxCachedHashBlockSize = 32 * 1024;
 constexpr Result InvalidHeader = Error(4528);
 constexpr Result SectionOutOfRange = Error(4510);
 
@@ -50,6 +53,7 @@ PlaintextNca::Section &PlaintextNca::Section::operator=(Section &&other) noexcep
         compression_ = std::move(other.compression_);
         data_ = std::exchange(other.data_, {});
         layers_ = other.layers_;
+        cached_hash_blocks_ = std::exchange(other.cached_hash_blocks_, {});
         master_hash_ = other.master_hash_;
         layer_count_ = std::exchange(other.layer_count_, 0);
         hashes_ = std::move(other.hashes_);
@@ -235,12 +239,22 @@ Result PlaintextNca::Section::ReadIntegrityBlock(size_t level, u64 index, std::s
     const size_t bytes = static_cast<size_t>(std::min<u64>(layer.block_size, layer.size - offset));
     std::array<std::byte, HashSize> expected = master_hash_;
     if (level != 0) {
-        const size_t parent_block_size = layers_[level - 1].block_size;
+        const size_t parent_level = level - 1;
+        const size_t parent_block_size = layers_[parent_level].block_size;
         const u64 hash_offset = index * HashSize;
-        auto parent = std::unique_ptr<std::byte[]>(new (std::nothrow) std::byte[parent_block_size]);
-        KUMO_UNLESS(parent, AllocationFailed);
-        KUMO_TRY(ReadIntegrityBlock(level - 1, hash_offset / parent_block_size, {parent.get(), parent_block_size}));
-        std::memcpy(expected.data(), parent.get() + hash_offset % parent_block_size, HashSize);
+        const u64 parent_index = hash_offset / parent_block_size;
+        auto &cached = cached_hash_blocks_[parent_level];
+        std::unique_ptr<std::byte[]> scratch;
+        if (cached.index != parent_index) {
+            auto &buffer = parent_block_size <= MaxCachedHashBlockSize ? cached.bytes : scratch;
+            if (!buffer) buffer.reset(new (std::nothrow) std::byte[parent_block_size]);
+            KUMO_UNLESS(buffer, AllocationFailed);
+            cached.index = UINT64_MAX;
+            KUMO_TRY(ReadIntegrityBlock(parent_level, parent_index, {buffer.get(), parent_block_size}));
+            if (cached.bytes) cached.index = parent_index;
+        }
+        const auto *parent = scratch ? scratch.get() : cached.bytes.get();
+        std::memcpy(expected.data(), parent + hash_offset % parent_block_size, HashSize);
     }
     KUMO_TRY(data_.Read(layer.offset + offset, block.first(bytes)));
     std::fill(block.begin() + bytes, block.end(), std::byte{});
@@ -252,6 +266,13 @@ Result PlaintextNca::Section::GetSize(u64 &size) {
     KUMO_UNLESS(hashes_ || layer_count_, OutOfRange);
     size = compression_ ? compression_->Size() : size_;
     return 0;
+}
+
+Result PlaintextNca::Section::Invalidate(s64 offset, s64 size) {
+    std::scoped_lock lock(integrity_mutex_);
+    // Hash blocks cover multiple data blocks, so discard every cached index.
+    for (auto &cached : cached_hash_blocks_) cached.index = UINT64_MAX;
+    return data_.Invalidate(offset, size);
 }
 
 Result PlaintextNca::Section::QueryRange(s64 offset, s64 size, RangeInfo &info) {
@@ -291,6 +312,8 @@ Result PlaintextNca::Section::ReadVerified(u64 offset, std::span<std::byte> outp
     if (output.empty()) return 0;
     auto block = std::unique_ptr<std::byte[]>(new (std::nothrow) std::byte[block_size_]);
     KUMO_UNLESS(block, AllocationFailed);
+    std::unique_lock lock(integrity_mutex_, std::defer_lock);
+    if (layer_count_ > 1) lock.lock();
     auto unread = output;
     while (!unread.empty()) {
         const u64 index = offset / block_size_;

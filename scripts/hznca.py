@@ -113,7 +113,9 @@ def build_partition_fs(files):
 def build_hashed_section(data):
     """Wrap data in a hierarchical SHA-256 section. Returns (section bytes, fs header)."""
     block_size = MIN_HASH_BLOCK_SIZE
-    while (len(data) + block_size - 1) // block_size * 0x20 > MAX_HASH_TABLE_SIZE:
+    # The hash table itself is the top hash layer and must fit in one
+    # block as well as within the maximum supported table size.
+    while (len(data) + block_size - 1) // block_size * 0x20 > min(block_size, MAX_HASH_TABLE_SIZE):
         block_size *= 2
 
     table = b"".join(sha256(data[i:i + block_size]) for i in range(0, len(data), block_size))
@@ -207,7 +209,7 @@ def build_content_meta(program_id, version, program_nca):
     size = len(program_nca)
     info = sha256(program_nca) + content_id(program_nca)
     info += struct.pack("<IBBBB", size & 0xFFFFFFFF, size >> 32, 0, CONTENT_TYPE_PROGRAM, 0)
-    digest = b"\0" * 0x20
+    digest = sha256(header + info)
     return header + info + digest
 
 

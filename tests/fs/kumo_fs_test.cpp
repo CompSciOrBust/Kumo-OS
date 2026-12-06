@@ -26,6 +26,8 @@ void sha256CalculateHash(void *out, const void *data, size_t size) {
 }
 
 Result svcCloseHandle(Handle) { return 0; }
+void mutexLock(Mutex *) {}
+void mutexUnlock(Mutex *) {}
 
 using namespace kumo::fs;
 
@@ -39,6 +41,7 @@ public:
 
     Result Read(u64 offset, std::span<std::byte> out) override {
         if (!Contains(bytes.size(), offset, out.size())) return OutOfRange;
+        ++reads;
         std::copy_n(bytes.begin() + offset, out.size(), out.begin());
         return 0;
     }
@@ -62,7 +65,15 @@ public:
         return 0;
     }
 
+    Result Invalidate(s64 offset, s64 size) override {
+        assert(offset == 0 && size == INT64_MAX);
+        ++invalidations;
+        return 0;
+    }
+
     std::vector<std::byte> bytes;
+    size_t reads = 0;
+    size_t invalidations = 0;
 };
 
 void CheckPackage(Storage &storage) {
@@ -303,9 +314,14 @@ int main(int argc, char **argv) {
     assert(section.Type() == PlaintextNca::FileSystemType::RomFs);
     CheckRom(section);
     std::byte first;
+    const auto reads = ivfc.reads;
+    assert(section.Read(0, {&first, 1}) == 0);
+    assert(ivfc.reads == reads + 1); // Only the data block needs another backing read.
     ivfc.bytes[0xc00] ^= std::byte{1};
+    assert(section.Invalidate(0, 1) == 0 && ivfc.invalidations == 1);
     assert(section.Read(0, {&first, 1}) == Error(4604));
     ivfc.bytes[0xc00] ^= std::byte{1};
+    assert(section.Read(0, {&first, 1}) == 0); // Failed verification did not populate the cache.
     ivfc.bytes[0xe50] ^= std::byte{1};
     assert(section.Read(0, {&first, 1}) == Error(4613));
     ivfc.bytes[0xe50] ^= std::byte{1};
@@ -324,7 +340,11 @@ int main(int argc, char **argv) {
     CheckRom(section);
     u64 bundled_size;
     assert(section.GetSize(bundled_size) == 0 && bundled_size == 0x80001);
+    const auto bundled_reads = bundled.reads;
+    assert(section.Read(0x1000, {&first, 1}) == 0 && first == std::byte{});
+    assert(bundled.reads == bundled_reads + 1); // A neighboring data block shares both parents.
     assert(section.Read(bundled_size - 1, {&first, 1}) == 0 && first == std::byte{});
+    assert(bundled.reads == bundled_reads + 3); // Crossing the hash-block boundary reloads one parent.
 
     Memory compressed(argv[5]);
     assert(reader.Open(compressed) == 0);

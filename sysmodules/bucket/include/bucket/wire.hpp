@@ -25,6 +25,14 @@ struct ListOptions {
     std::uint32_t limit, reserved;
 };
 
+inline constexpr std::uint32_t PresignUpload = 1;
+inline constexpr std::uint32_t AllowOverwrite = 2;
+
+struct PresignOptions {
+    static constexpr std::size_t WireBytes = 8;
+    std::uint32_t expires_in, flags;
+};
+
 struct WriteOptions {
     static constexpr std::size_t WireBytes = 16;
     std::uint64_t size;

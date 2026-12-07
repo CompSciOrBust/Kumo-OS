@@ -9,7 +9,7 @@ namespace kumo::cloud { class ConfigSettings; }
 
 namespace bucket {
 struct BucketConfig {
-    std::string name, provider_bucket, region;
+    std::string name, provider_bucket, region, signing_service_account;
     kumo::cloud::CredentialConfig credential;
     std::size_t backend = 0;
 };

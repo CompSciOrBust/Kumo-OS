@@ -17,6 +17,8 @@ class Backend final : public gcs::Backend {
     Backend(std::string region, Credentials credentials)
         : region_(std::move(region)), credentials_(std::move(credentials)), metadata_(false) {}
 
+    Error Presign(std::string_view, std::string_view, std::string_view, std::uint32_t, bool, bool,
+                  gcs::SignedRequest &) override;
     Error Stat(std::string_view, std::string_view, gcs::ObjectMetadata &) override;
     Error Read(std::string_view, std::string_view, std::string_view, std::uint64_t, std::uint32_t,
                std::string &) override;
@@ -42,7 +44,7 @@ class Backend final : public gcs::Backend {
     bool metadata_ = true;
     std::uint64_t sequence_ = 0;
 
-    Error GetCredentials(Credentials &credentials);
+    Error GetCredentials(Credentials &credentials, std::uint32_t *remaining = nullptr);
 
     Error Request(std::string_view, std::string_view, std::string_view, std::string_view, std::string_view,
                   std::vector<std::string>, HttpResponse &, std::size_t = 1024 * 1024);

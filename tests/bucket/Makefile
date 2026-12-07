@@ -55,6 +55,6 @@ clean:
 all: $(BUILD)/s3_backend_test
 
 $(BUILD)/s3_backend_test: s3_backend_test.cpp $(SOURCE)/s3_backend.cpp $(SOURCE)/gcs_backend.cpp \
-    $(SOURCE)/gcs_request.cpp $(SOURCE)/protocol.cpp | $(BUILD)
+    $(SOURCE)/gcs_presign.cpp $(SOURCE)/gcs_request.cpp $(SOURCE)/protocol.cpp | $(BUILD)
 	$(CXX) $(CPPFLAGS) -Istubs \
 	    -I$(ROOT)/sysmodules/cloud_metadata/sdk/include $(CXXFLAGS) -std=c++20 $^ -o $@

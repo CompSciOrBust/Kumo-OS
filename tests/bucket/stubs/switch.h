@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 using Result = unsigned;
 using u64 = std::uint64_t;
@@ -20,7 +21,9 @@ inline Result timeGetCurrentTime(int, u64 *out) {
 }
 
 // Request-construction tests stub both hashing and signing; this is not cryptography.
-inline void sha256CalculateHash(void *out, const void *, size_t) {
+inline std::string hashed_input;
+inline void sha256CalculateHash(void *out, const void *data, size_t size) {
+    hashed_input.assign(data ? static_cast<const char *>(data) : "", size);
     for (size_t i = 0; i < 32; ++i)
         static_cast<unsigned char *>(out)[i] = 0;
 }

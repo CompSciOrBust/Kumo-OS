@@ -17,6 +17,19 @@ std::string EncodeComponent(std::string_view value) {
     return result;
 }
 
+std::string EncodeObjectPath(std::string_view key) {
+    std::string out = "/";
+    size_t start = 0;
+    for (size_t i = 0; i <= key.size(); ++i)
+        if (i == key.size() || key[i] == '/') {
+            out += EncodeComponent(key.substr(start, i - start));
+            if (i != key.size())
+                out += '/';
+            start = i + 1;
+        }
+    return out;
+}
+
 bool ValidGeneration(std::string_view value) {
     if (value.empty() || value.size() > 20 || value[0] == '0')
         return false;

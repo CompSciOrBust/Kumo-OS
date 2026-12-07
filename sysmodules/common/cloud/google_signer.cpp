@@ -1,11 +1,12 @@
 #include <kumo/cloud/google_signer.hpp>
-#include <kumo/cloud/google_credentials.hpp>
+#include <kumo/cloud/google_auth.hpp>
 #include <mbedtls/pk.h>
 #include <psa/crypto.h>
 #include <array>
 
 namespace kumo::cloud {
-bool SignJwt(std::string_view pem, std::string_view input, std::string &signature) {
+namespace {
+bool SignRsaSha256(std::string_view pem, std::string_view input, std::string &signature) {
     if (pem.empty() || pem.size() > 16384 || input.empty())
         return false;
     std::string key(pem);
@@ -23,11 +24,24 @@ bool SignJwt(std::string_view pem, std::string_view input, std::string &signatur
               mbedtls_pk_sign(&context, MBEDTLS_MD_SHA256, hash.data(), hash_size, buffer.data(),
                               buffer.size(), &written) == 0;
     if (ok)
-        signature = Base64Url({reinterpret_cast<const char *>(buffer.data()), written});
+        signature.assign(reinterpret_cast<const char *>(buffer.data()), written);
     mbedtls_pk_free(&context);
     // Best-effort wipe of the temporary key copy.
     for (volatile char &c : key)
         c = 0;
     return ok;
+}
+} // namespace
+
+bool SignJwt(std::string_view pem, std::string_view input, std::string &signature) {
+    std::string bytes;
+    if (!SignRsaSha256(pem, input, bytes))
+        return false;
+    signature = Base64Url(bytes);
+    return true;
+}
+
+bool GoogleServiceAccountToken::Sign(std::string_view input, std::string &signature) const {
+    return SignRsaSha256(account_.private_key, input, signature);
 }
 } // namespace kumo::cloud

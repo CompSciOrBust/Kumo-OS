@@ -1,5 +1,6 @@
 #include "s3_backend.hpp"
 #include "gcs_request.hpp"
+#include "presign.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -14,19 +15,6 @@ namespace bucket::s3 {
 namespace {
 std::string Encode(std::string_view s) {
     return gcs::EncodeComponent(s);
-}
-
-std::string Path(std::string_view key) {
-    std::string out = "/";
-    size_t start = 0;
-    for (size_t i = 0; i <= key.size(); ++i)
-        if (i == key.size() || key[i] == '/') {
-            out += Encode(key.substr(start, i - start));
-            if (i != key.size())
-                out += '/';
-            start = i + 1;
-        }
-    return out;
 }
 
 bool Revision(std::string_view s) {
@@ -114,6 +102,20 @@ bool Number(std::string_view s, std::uint64_t &n) {
     return !s.empty() && r.ec == std::errc{} && r.ptr == s.data() + s.size();
 }
 
+Error SigningTime(std::string &stamp) {
+    // SigV4 timestamps use the synchronized UTC clock.
+    u64 wall = 0;
+    if (R_FAILED(timeGetCurrentTime(TimeType_NetworkSystemClock, &wall)) || wall < 1577836800 ||
+        wall > INT64_MAX)
+        return Error::Unauthenticated;
+    return FormatSigningTime(wall, stamp) ? Error::Ok : Error::Unauthenticated;
+}
+
+std::string Host(std::string_view bucket, const std::string &region) {
+    return std::string(bucket) + ".s3." + region +
+           (region.starts_with("cn-") ? ".amazonaws.com.cn" : ".amazonaws.com");
+}
+
 Error Status(long s) {
     if (s == 200 || s == 201 || s == 204 || s == 206)
         return Error::Ok;
@@ -136,7 +138,9 @@ Error Status(long s) {
 }
 } // namespace
 
-Error Backend::GetCredentials(Credentials &credentials) {
+Error Backend::GetCredentials(Credentials &credentials, std::uint32_t *remaining) {
+    if (remaining)
+        *remaining = MaxPresignSeconds;
     if (!metadata_) {
         if (!ValidCredentials(credentials_))
             return Error::Unauthenticated;
@@ -155,6 +159,8 @@ Error Backend::GetCredentials(Credentials &credentials) {
         output.bytes_written > buffer.size())
         return Error::Unauthenticated;
 
+    if (remaining)
+        *remaining = output.extra;
     rapidjson::Document doc;
     doc.Parse(buffer.data(), output.bytes_written);
     if (doc.HasParseError() || !doc.IsObject())
@@ -188,16 +194,9 @@ Error Backend::Request(std::string_view bucket, std::string_view key, std::strin
     if (error != Error::Ok)
         return error;
 
-    // SigV4 timestamps use the synchronized UTC clock.
-    u64 wall = 0;
-    if (R_FAILED(timeGetCurrentTime(TimeType_NetworkSystemClock, &wall)) || wall < 1577836800 ||
-        wall > INT64_MAX)
-        return Error::Unauthenticated;
-    time_t now = wall;
-    tm utc{};
-    char stamp[32];
-    if (!gmtime_r(&now, &utc) || !std::strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", &utc))
-        return Error::Unauthenticated;
+    std::string stamp;
+    if ((error = SigningTime(stamp)) != Error::Ok)
+        return error;
 
     unsigned char digest[32];
     sha256CalculateHash(digest, body.data(), body.size());
@@ -209,8 +208,7 @@ Error Backend::Request(std::string_view bucket, std::string_view key, std::strin
     }
 
     // Canonical headers and their names must have the same sorted order.
-    std::string host = std::string(bucket) + ".s3." + region_ +
-                       (region_.starts_with("cn-") ? ".amazonaws.com.cn" : ".amazonaws.com");
+    const auto host = Host(bucket, region_);
     const auto &token = credentials.session_token;
     std::string canonical_headers =
         "host:" + host + "\nx-amz-content-sha256:" + hash + "\nx-amz-date:" + stamp + "\n";
@@ -219,7 +217,7 @@ Error Backend::Request(std::string_view bucket, std::string_view key, std::strin
         canonical_headers += "x-amz-security-token:" + token + "\n";
         signed_headers += ";x-amz-security-token";
     }
-    auto path = Path(key);
+    auto path = gcs::EncodeObjectPath(key);
     std::string canonical = std::string(method) + "\n" + path + "\n" + std::string(query) + "\n" +
                             canonical_headers + "\n" + signed_headers + "\n" + hash;
     std::string auth;
@@ -244,6 +242,43 @@ Error Backend::Request(std::string_view bucket, std::string_view key, std::strin
     if (response.status >= 500 && method != "GET" && method != "HEAD")
         return Error::OutcomeUnknown;
     return Status(response.status);
+}
+
+Error Backend::Presign(std::string_view bucket, std::string_view key, std::string_view,
+                       std::uint32_t expires_in, bool upload, bool allow_overwrite,
+                       gcs::SignedRequest &result) {
+    if (!ValidPresignKey(key))
+        return Error::InvalidArgument;
+    Credentials credentials;
+    std::uint32_t remaining;
+    auto error = GetCredentials(credentials, &remaining);
+    if (error != Error::Ok)
+        return error;
+
+    std::string stamp;
+    if ((error = SigningTime(stamp)) != Error::Ok)
+        return error;
+    const auto host = Host(bucket, region_);
+    const auto path = gcs::EncodeObjectPath(key);
+    const bool create_only = upload && !allow_overwrite;
+    const std::string_view header = create_only ? "if-none-match: *" : "";
+    const std::string headers = "host:" + host + (create_only ? "\nif-none-match:*\n" : "\n");
+    const std::string_view names = create_only ? "host;if-none-match" : "host";
+    const auto scope = stamp.substr(0, 8) + "/" + region_ + "/s3/aws4_request";
+    auto query = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=" +
+                 Encode(credentials.access_key_id + "/" + scope) + "&X-Amz-Date=" + stamp +
+                 "&X-Amz-Expires=" + std::to_string(std::min(expires_in, remaining));
+    if (!credentials.session_token.empty())
+        query += "&X-Amz-Security-Token=" + Encode(credentials.session_token);
+    query += "&X-Amz-SignedHeaders=" + Encode(names);
+
+    const auto canonical = CanonicalSignedRequest(upload, path, query, headers, names);
+    std::string signature;
+    if (!cloud_metadata::client::SignAwsV4Query(credentials.access_key_id, credentials.secret_access_key,
+                                                stamp, region_, "s3", canonical, names, signature))
+        return Error::Unauthenticated;
+    result = {"https://" + host + path + "?" + query + "&X-Amz-Signature=" + signature, std::string(header)};
+    return Error::Ok;
 }
 
 Error Backend::Stat(std::string_view bucket, std::string_view key, gcs::ObjectMetadata &m) {

@@ -8,6 +8,9 @@ namespace bucket {
 inline constexpr std::uint32_t ProtocolMajor = 1;
 inline constexpr std::uint32_t ProtocolMinor = 0;
 inline constexpr std::size_t MaxLogicalName = 64;
+inline constexpr std::uint32_t MaxPresignSeconds = 7 * 24 * 60 * 60;
+inline constexpr std::size_t MaxSignedUrl = 32 * 1024;
+inline constexpr std::size_t MaxSignedHeader = 64;
 inline constexpr std::size_t MaxKey = 1024;
 inline constexpr std::size_t MaxContentType = 255;
 inline constexpr std::size_t MaxRevision = 512;

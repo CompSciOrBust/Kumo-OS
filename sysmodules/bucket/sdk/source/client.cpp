@@ -69,4 +69,30 @@ Result List(Service &bucket, const void *prefix, size_t n, const void *token, si
     return serviceDispatchInOut(&bucket, 4, options, out, .buffer_attrs = {In, In, Out},
                                 .buffers = {{prefix, n}, {token, t}, {output, capacity}});
 }
+
+namespace {
+Result Presign(Service &bucket, const void *key, size_t n, wire::PresignOptions options,
+               void *url, size_t url_capacity, void *header, size_t header_capacity, wire::Reply &out) {
+    return serviceDispatchInOut(&bucket, 5, options, out, .buffer_attrs = {In, Out, Out},
+                                .buffers = {{key, n}, {url, url_capacity}, {header, header_capacity}});
+}
+} // namespace
+
+Result PresignDownload(Service &bucket, const void *key, size_t n, std::uint32_t expires_in,
+                       void *url, size_t url_capacity, void *header, size_t header_capacity,
+                       wire::Reply &out) {
+    return Presign(bucket, key, n, {expires_in, 0}, url, url_capacity, header, header_capacity, out);
+}
+
+Result PresignUpload(Service &bucket, const void *key, size_t n, std::uint32_t expires_in,
+                     void *url, size_t url_capacity, void *header, size_t header_capacity,
+                     wire::Reply &out) {
+    return Presign(bucket, key, n, {expires_in, wire::PresignUpload}, url, url_capacity, header, header_capacity, out);
+}
+
+Result PresignUploadAllowOverwrite(Service &bucket, const void *key, size_t n, std::uint32_t expires_in,
+                                   void *url, size_t url_capacity, void *header, size_t header_capacity,
+                                   wire::Reply &out) {
+    return Presign(bucket, key, n, {expires_in, wire::PresignUpload | wire::AllowOverwrite}, url, url_capacity, header, header_capacity, out);
+}
 } // namespace bucket::client

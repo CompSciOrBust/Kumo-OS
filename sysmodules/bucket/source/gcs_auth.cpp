@@ -1,8 +1,11 @@
 #include "gcs_auth.hpp"
 #include "http.hpp"
+#include "gcs_request.hpp"
 #include <array>
 #include <cloud_metadata/client.hpp>
 #include <limits>
+#include <mbedtls/base64.h>
+#include <rapidjson/document.h>
 
 namespace bucket::gcs {
 namespace {
@@ -44,5 +47,56 @@ bool TokenSource::Get(std::int64_t wall, std::uint64_t monotonic, std::string &t
     refresh_at_ = monotonic + result.extra;
     token = token_;
     return true;
+}
+
+Error TokenSource::Sign(std::string_view signer, std::string_view input, const std::string &authorization,
+                        std::string &signature) {
+    if (configured_)
+        return configured_->Sign(input, signature) ? Error::Ok : Error::Unauthenticated;
+
+    std::array<unsigned char, 512> buffer{};
+    std::size_t size = 0;
+    if (mbedtls_base64_encode(buffer.data(), buffer.size(), &size,
+                              reinterpret_cast<const unsigned char *>(input.data()), input.size()))
+        return Error::Internal;
+
+    HttpRequest request;
+    request.url = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/" +
+                  EncodeComponent(signer) + ":signBlob";
+    request.method = "POST";
+    request.headers = {authorization, "Content-Type: application/json"};
+    request.body = "{\"payload\":\"" + std::string(reinterpret_cast<const char *>(buffer.data()), size) +
+                   "\"}";
+    request.max_response = 8192;
+    HttpResponse response;
+    if (!HttpPerform(request, response))
+        return Error::Unavailable;
+    switch (response.status) {
+    case 200:
+        break;
+    case 401:
+        return Error::Unauthenticated;
+    case 403:
+        return Error::AccessDenied;
+    case 404:
+        return Error::NotFound;
+    case 429:
+        return Error::ResourceExhausted;
+    default:
+        return response.status >= 500 ? Error::Unavailable : Error::Internal;
+    }
+
+    rapidjson::Document doc;
+    doc.Parse<rapidjson::kParseIterativeFlag>(response.body.data(), response.body.size());
+    if (!doc.IsObject())
+        return Error::Internal;
+    const auto blob = doc.FindMember("signedBlob");
+    if (blob == doc.MemberEnd() || !blob->value.IsString() ||
+        mbedtls_base64_decode(buffer.data(), buffer.size(), &size,
+                              reinterpret_cast<const unsigned char *>(blob->value.GetString()),
+                              blob->value.GetStringLength()) || !size)
+        return Error::Internal;
+    signature.assign(reinterpret_cast<const char *>(buffer.data()), size);
+    return Error::Ok;
 }
 } // namespace bucket::gcs

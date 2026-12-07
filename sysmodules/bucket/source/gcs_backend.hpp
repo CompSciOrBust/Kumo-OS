@@ -12,6 +12,10 @@ struct ObjectMetadata {
     std::uint64_t size = 0;
 };
 
+struct SignedRequest {
+    std::string url, required_header;
+};
+
 class Backend {
   public:
     virtual ~Backend() = default;
@@ -22,6 +26,10 @@ class Backend {
     Backend() = default;
 
     explicit Backend(kumo::cloud::ServiceAccount account) : token_(std::move(account)) {}
+
+    virtual Error Presign(std::string_view bucket, std::string_view key, std::string_view signer,
+                          std::uint32_t expires_in, bool upload, bool allow_overwrite,
+                          SignedRequest &result);
 
     virtual Error List(std::string_view bucket, std::string_view prefix, std::string_view page_token,
                        std::uint32_t limit, std::vector<ObjectMetadata> &objects, std::string &next);

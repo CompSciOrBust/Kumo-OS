@@ -215,8 +215,8 @@ class WriteStream final : public ServiceObject {
 
 class Bucket final : public ServiceObject {
   public:
-    Bucket(std::string name, RuntimeCredential *credential)
-        : name_(std::move(name)), credential_(credential) {}
+    Bucket(std::string name, std::string signer, RuntimeCredential *credential)
+        : name_(std::move(name)), signer_(std::move(signer)), credential_(credential) {}
 
     bool Dispatch(ConcurrentRequest &request, ConcurrentReply &reply) override {
         static constexpr CommandTable commands({
@@ -360,12 +360,51 @@ class Bucket final : public ServiceObject {
                             out.count = objects.size();
                             return 0;
                         }>(4, mapped),
+
+            MakeCommand<Bucket, wire::PresignOptions, wire::Reply, 1, 2,
+                        [](Bucket &self, const wire::PresignOptions &in, wire::Reply &out,
+                           Arguments<1, 2> &args) -> Result {
+                            const auto key = Snapshot(args.In(0), MaxKey);
+                            const bool upload = in.flags & wire::PresignUpload;
+                            const bool overwrite = in.flags & wire::AllowOverwrite;
+                            if ((in.flags & ~(wire::PresignUpload | wire::AllowOverwrite)) ||
+                                (overwrite && !upload) || !in.expires_in ||
+                                (in.expires_in > MaxPresignSeconds) || !ValidKey(key.data(), key.size())) {
+                                out.error = static_cast<u32>(Error::InvalidArgument);
+                                return 0;
+                            }
+                            gcs::SignedRequest result;
+                            {
+                                std::scoped_lock lock(self.credential_->mutex);
+                                out.error = static_cast<u32>(self.credential_->backend->Presign(
+                                    self.name_, key, self.signer_, in.expires_in, upload, overwrite, result));
+                            }
+                            if (out.error)
+                                return 0;
+                            if ((result.url.size() > MaxSignedUrl) ||
+                                (result.required_header.size() > MaxSignedHeader)) {
+                                out.error = static_cast<u32>(Error::Internal);
+                                return 0;
+                            }
+                            out.bytes_written = result.url.size();
+                            out.count = result.required_header.size();
+                            if ((out.bytes_written > args.Out(0).GetSize()) ||
+                                (out.count > args.Out(1).GetSize())) {
+                                out.error = static_cast<u32>(Error::BufferTooSmall);
+                                return 0;
+                            }
+                            std::memcpy(args.Out(0).GetPointer(), result.url.data(), result.url.size());
+                            if (out.count)
+                                std::memcpy(args.Out(1).GetPointer(), result.required_header.data(),
+                                            result.required_header.size());
+                            return 0;
+                        }>(5, mapped),
         });
         return commands.Dispatch(this, request, reply);
     }
 
   private:
-    std::string name_;
+    std::string name_, signer_;
     RuntimeCredential *credential_;
 };
 
@@ -390,7 +429,7 @@ class Root final : public ServiceObject {
                             for (const auto &entry : self.runtime_->config.buckets)
                                 if (entry.name == name) {
                                     auto object =
-                                        MakeObject<Bucket>(entry.provider_bucket,
+                                        MakeObject<Bucket>(entry.provider_bucket, entry.signing_service_account,
                                                            self.runtime_->credentials[entry.backend].get());
                                     if (!object)
                                         return MAKERESULT(491, static_cast<u32>(Error::ResourceExhausted));

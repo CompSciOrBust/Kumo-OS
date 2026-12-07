@@ -10,6 +10,7 @@ static std::string canonical;
 static std::string expected_key = "AKID", expected_secret = "secret", expected_token = "session";
 static unsigned metadata_connections = 0;
 static bool metadata_available = true;
+static std::string google_token, google_signer, google_input;
 
 namespace cloud_metadata::client {
 Result ConnectAuth(Service &) {
@@ -35,6 +36,16 @@ bool SignAwsV4(std::string_view key, std::string_view secret, std::string_view s
     auth = "test-signature";
     return true;
 }
+
+bool SignAwsV4Query(std::string_view key, std::string_view secret, std::string_view stamp,
+                    std::string_view region, std::string_view service, std::string_view request,
+                    std::string_view, std::string &signature) {
+    assert(stamp == "20260101T000000Z" && region == "eu-west-2" && service == "s3");
+    assert(key == expected_key && secret == expected_secret);
+    canonical = request;
+    signature = "0123456789abcdef";
+    return true;
+}
 } // namespace cloud_metadata::client
 
 namespace bucket {
@@ -44,12 +55,20 @@ bool HttpPerform(const HttpRequest &r, HttpResponse &s) {
 } // namespace bucket
 
 namespace bucket::gcs {
-bool TokenSource::Get(std::int64_t, std::uint64_t, std::string &) {
-    // This test exercises S3 only. The inherited GCS backend never fetches a token.
-    (void)configured_;
+bool TokenSource::Get(std::int64_t, std::uint64_t, std::string &token) {
     (void)token_;
     (void)refresh_at_;
-    return false;
+    token = google_token;
+    return !token.empty();
+}
+
+Error TokenSource::Sign(std::string_view signer, std::string_view input, const std::string &authorization,
+                        std::string &signature) {
+    assert(authorization == (configured_ ? "" : "Authorization: Bearer " + google_token));
+    google_signer = signer;
+    google_input = input;
+    signature.assign("\x01\xfe", 2);
+    return Error::Ok;
 }
 } // namespace bucket::gcs
 
@@ -57,6 +76,57 @@ int main() {
     using namespace bucket;
     s3::Backend backend("eu-west-2");
     gcs::ObjectMetadata m;
+    gcs::SignedRequest signed_request;
+    assert(backend.Presign("example", "a/../b", "", 60, true, false, signed_request) ==
+           Error::InvalidArgument);
+    assert(backend.Presign("example", "a/b +", "", 600, true, false, signed_request) == Error::Ok);
+    assert(signed_request.required_header == "if-none-match: *");
+    const std::string s3_query = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential="
+                                 "AKID%2F20260101%2Feu-west-2%2Fs3%2Faws4_request"
+                                 "&X-Amz-Date=20260101T000000Z&X-Amz-Expires=300"
+                                 "&X-Amz-Security-Token=session&X-Amz-SignedHeaders=host%3Bif-none-match";
+    assert(signed_request.url == "https://example.s3.eu-west-2.amazonaws.com/a/b%20%2B?" + s3_query +
+                                 "&X-Amz-Signature=0123456789abcdef");
+    assert(canonical == "PUT\n/a/b%20%2B\n" + s3_query +
+                        "\nhost:example.s3.eu-west-2.amazonaws.com\nif-none-match:*\n"
+                        "\nhost;if-none-match\nUNSIGNED-PAYLOAD");
+    assert(backend.Presign("example", "key", "", 60, true, true, signed_request) == Error::Ok);
+    assert(signed_request.required_header.empty() && canonical.starts_with("PUT\n/key\n") &&
+           canonical.ends_with("\n\nhost\nUNSIGNED-PAYLOAD"));
+    assert(backend.Presign("example", "key", "", 60, false, false, signed_request) == Error::Ok);
+    assert(signed_request.required_header.empty() && canonical.starts_with("GET\n/key\n"));
+    metadata_connections = 0;
+
+    gcs::Backend gcs;
+    constexpr std::string_view signer = "test@project.iam.gserviceaccount.com";
+    assert(gcs.Presign("bucket", "key", "", 60, true, false, signed_request) == Error::Unsupported);
+    assert(gcs.Presign("bucket", "prefix/./key", signer, 60, true, false, signed_request) ==
+           Error::InvalidArgument);
+    assert(gcs.Presign("bucket", "key", signer, 43201, true, false, signed_request) ==
+           Error::InvalidArgument);
+    google_token = "fake-token";
+    assert(gcs.Presign("bucket", "path/file +", signer, 60, true, false, signed_request) == Error::Ok);
+    const std::string gcs_query = "X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential="
+                                  "test%40project.iam.gserviceaccount.com%2F20260101%2Fauto%2Fstorage"
+                                  "%2Fgoog4_request&X-Goog-Date=20260101T000000Z&X-Goog-Expires=60"
+                                  "&X-Goog-SignedHeaders=host%3Bx-goog-if-generation-match";
+    assert(signed_request.url == "https://storage.googleapis.com/bucket/path/file%20%2B?" + gcs_query +
+                                 "&X-Goog-Signature=01fe");
+    assert(signed_request.required_header == "x-goog-if-generation-match: 0");
+    assert(google_signer == signer && google_input == "GOOG4-RSA-SHA256\n20260101T000000Z\n"
+                                                      "20260101/auto/storage/goog4_request\n" +
+                                                          std::string(64, '0'));
+    assert(hashed_input == "PUT\n/bucket/path/file%20%2B\n" + gcs_query +
+                           "\nhost:storage.googleapis.com\nx-goog-if-generation-match:0\n"
+                           "\nhost;x-goog-if-generation-match\nUNSIGNED-PAYLOAD");
+    assert(gcs.Presign("bucket", "key", signer, 60, true, true, signed_request) == Error::Ok);
+    assert(signed_request.required_header.empty() && hashed_input.starts_with("PUT\n/bucket/key\n") &&
+           hashed_input.ends_with("\n\nhost\nUNSIGNED-PAYLOAD"));
+    assert(gcs.Presign("bucket", "key", signer, 60, false, false, signed_request) == Error::Ok);
+    assert(signed_request.required_header.empty() && hashed_input.starts_with("GET\n/bucket/key\n"));
+    assert(gcs::Backend({"configured@example.invalid", "", "key"}).Presign(
+               "bucket", "key", "", 60, false, false, signed_request) == Error::Ok);
+    assert(google_signer == "configured@example.invalid");
     respond = [](const HttpRequest &r, HttpResponse &s) {
         assert(r.method == "HEAD" && r.url == "https://example.s3.eu-west-2.amazonaws.com/a/../b%20%2B");
         assert(canonical.find("HEAD\n/a/../"

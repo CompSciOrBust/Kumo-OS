@@ -148,7 +148,8 @@ def main():
         if mock.errors:
             raise SystemExit("Mock GCS errors: " + repr(mock.errors))
         print("\n".join((line for line in text.splitlines() if "[bucket_test]" in line)))
-        if "[bucket_test] COMPLETE failures=0" not in text or "[bucket_test] FAIL" in text:
+        if ("[bucket_test] COMPLETE failures=0" not in text or "[bucket_test] presign passed" not in text
+                or "[bucket_test] FAIL" in text):
             raise SystemExit("Bucket IPC integration test failed or timed out")
     print("Bucket IPC integration test passed with the local GCS protocol emulator")
 

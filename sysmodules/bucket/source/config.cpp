@@ -13,6 +13,18 @@ bool ValidS3Part(std::string_view value) {
     return true;
 }
 
+bool ValidSigningAccount(std::string_view value) {
+    constexpr std::string_view suffix = ".gserviceaccount.com";
+    const auto at = value.find('@');
+    if (value.size() > 320 || at == 0 || at == value.npos || at + 1 + suffix.size() >= value.size() ||
+        value.substr(value.size() - suffix.size()) != suffix)
+        return false;
+    for (const char ch : value)
+        if (!kumo::cloud::AsciiLowerOrDigit(ch) && ch != '-' && ch != '.' && ch != '@')
+            return false;
+    return value.find('@', at + 1) == value.npos;
+}
+
 } // namespace
 
 bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&error,
@@ -48,7 +60,7 @@ bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&e
         const auto provider = AsString(entry["provider"]);
         const bool aws = provider == "aws";
         if (!(aws ? HasFields(entry, {"provider", "bucket", "region"}, {"credential"})
-                  : provider == "gcp" && HasFields(entry, {"provider", "bucket"}, {"credential"})))
+                  : provider == "gcp" && HasFields(entry, {"provider", "bucket"}, {"credential", "signing_service_account"})))
             return false;
         const auto name = AsString(entry["bucket"]);
         if (name.empty() || name.size() > 222 || !ValidUtf8(name.data(), name.size()))
@@ -66,6 +78,12 @@ bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&e
         }
         if (!ResolveCredential(entry, credentials, aws ? Cloud::Aws : Cloud::Gcp, bucket.credential, true))
             return false;
+        if (entry.HasMember("signing_service_account")) {
+            const auto signer = AsString(entry["signing_service_account"]);
+            if (bucket.credential.type != CredentialType::GceInstance || !ValidSigningAccount(signer))
+                return false;
+            bucket.signing_service_account = signer;
+        }
         candidate.buckets.push_back(std::move(bucket));
     }
 

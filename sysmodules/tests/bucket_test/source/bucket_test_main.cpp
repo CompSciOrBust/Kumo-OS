@@ -1,7 +1,9 @@
 #include <bucket/client.hpp>
 #include <bucket/protocol.hpp>
 #include <cstdio>
+#include <initializer_list>
 #include <cstring>
+#include <string_view>
 
 extern "C" {
 u32 __nx_applet_type = AppletType_None;
@@ -31,6 +33,52 @@ void log(const char *s) {
     svcOutputDebugString(s, std::strlen(s));
 }
 
+bool CheckPresign(Service &store) {
+    using namespace std::string_view_literals;
+    using namespace bucket::client;
+    constexpr auto key = "codex-bucket-test/signed +";
+    static char url[bucket::MaxSignedUrl];
+    char header[bucket::MaxSignedHeader];
+    bucket::wire::Reply reply{};
+    auto rc = PresignUpload(store, key, std::strlen(key), 60, url, 1, header, sizeof(header), reply);
+    if (R_SUCCEEDED(rc) && reply.error == static_cast<u32>(bucket::Error::Unsupported)) {
+        log("[bucket_test] presign unavailable for configured provider\n");
+        return true;
+    }
+    if (R_FAILED(rc) || reply.error != static_cast<u32>(bucket::Error::BufferTooSmall) ||
+        reply.bytes_written <= 1 || !reply.count) {
+        char diagnostic[128];
+        std::snprintf(diagnostic, sizeof(diagnostic),
+                      "[bucket_test] presign buffer rc=0x%x error=%u url=%u header=%u\n",
+                      rc, reply.error, reply.bytes_written, reply.count);
+        log(diagnostic);
+        return false;
+    }
+
+    for (const auto operation : {PresignUpload, PresignUploadAllowOverwrite, PresignDownload}) {
+        rc = operation(store, key, std::strlen(key), 60, url, sizeof(url), header, sizeof(header), reply);
+        if (R_FAILED(rc) || reply.error || reply.bytes_written > sizeof(url) || reply.count > sizeof(header))
+            return false;
+        const std::string_view address(url, reply.bytes_written), required_header(header, reply.count);
+        const bool s3 = address.contains("X-Amz-Algorithm="sv);
+        const auto signature = s3 ? "&X-Amz-Signature="sv : "&X-Goog-Signature="sv;
+        if (!address.starts_with("https://"sv) || !address.contains("/codex-bucket-test/signed%20%2B?"sv) ||
+            !address.contains(signature))
+            return false;
+        if (operation == PresignUpload) {
+            const auto expected = s3 ? "if-none-match: *"sv : "x-goog-if-generation-match: 0"sv;
+            if (required_header != expected ||
+                !address.contains(s3 ? "SignedHeaders=host%3Bif-none-match"sv :
+                                       "SignedHeaders=host%3Bx-goog-if-generation-match"sv))
+                return false;
+        } else if (!required_header.empty() || !address.contains("SignedHeaders=host&"sv)) {
+            return false;
+        }
+    }
+    log("[bucket_test] presign passed\n");
+    return true;
+}
+
 int main() {
     Service root{}, store{};
     unsigned failures = 0;
@@ -48,7 +96,8 @@ int main() {
     if (!failures) {
         bucket::wire::Protocol protocol{};
         rc = bucket::client::GetProtocol(root, protocol);
-        if (R_FAILED(rc) || protocol.major != 1 || protocol.max_block != bucket::MaxBlock) {
+        if (R_FAILED(rc) || protocol.major != 1 || protocol.minor != 0 ||
+            protocol.max_block != bucket::MaxBlock) {
             log("[bucket_test] FAIL protocol\n");
             ++failures;
         }
@@ -83,8 +132,13 @@ int main() {
                               "[bucket_test] FAIL readiness rc=0x%x error=%u\n", rc, result.error);
                 log(diagnostic);
                 ++failures;
-            } else
+            } else {
                 log("[bucket_test] provider ready\n");
+                if (!CheckPresign(store)) {
+                    log("[bucket_test] FAIL presign\n");
+                    ++failures;
+                }
+            }
 
             char output[64]{};
             bucket::wire::ListOptions invalid{0, 0};

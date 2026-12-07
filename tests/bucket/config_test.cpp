@@ -22,7 +22,8 @@ int main() {
             "type":"gcp_service_account_file","path":"system:/credentials/storage.json"}},
           "archive-uk": {"provider":"aws","bucket":"archive-uk","region":"eu-west-2","credential":"archive"},
           "archive-us": {"provider":"aws","bucket":"archive-us","region":"us-east-1","credential":"archive"},
-          "default-google": {"provider":"gcp","bucket":"backup"},
+          "default-google": {"provider":"gcp","bucket":"backup",
+            "signing_service_account":"uploads@project.iam.gserviceaccount.com"},
           "default-aws": {"provider":"aws","bucket":"backup","region":"us-east-1"}
         }
     })"));
@@ -34,10 +35,15 @@ int main() {
     assert(config.buckets[1].credential == config.buckets[2].credential);
     assert(config.buckets[1].region != config.buckets[2].region);
     assert(config.buckets[3].credential.type == CredentialType::GceInstance);
+    assert(config.buckets[3].signing_service_account == "uploads@project.iam.gserviceaccount.com");
     assert(config.buckets[4].credential.type == CredentialType::Ec2Instance);
 
     for (
         auto invalid : {
+            R"({"version":1,"buckets":{"a":{"provider":"gcp","bucket":"docs",)"
+            R"("signing_service_account":"https://example.com"}}})",
+            R"({"version":1,"buckets":{"a":{"provider":"aws","bucket":"docs","region":"us-east-1",)"
+            R"("signing_service_account":"uploads@project.iam.gserviceaccount.com"}}})",
             R"({"version":2,"buckets":{"a":{"provider":"gcp","bucket":"docs"}}})",
             R"({"version":1,"buckets":[]})",
             R"({"version":1,"buckets":{"a":{"provider":"gcs","bucket":"docs"}}})",

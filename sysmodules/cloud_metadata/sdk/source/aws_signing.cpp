@@ -33,10 +33,10 @@ bool ScopePart(std::string_view value) {
 }
 } // namespace
 
-bool SignAwsV4(std::string_view access_key, std::string_view secret_key, std::string_view timestamp,
+bool SignAwsV4Query(std::string_view access_key, std::string_view secret_key, std::string_view timestamp,
                std::string_view region, std::string_view service, std::string_view canonical_request,
-               std::string_view signed_headers, std::string &authorization) {
-    authorization.clear();
+               std::string_view signed_headers, std::string &signature) {
+    signature.clear();
     if (access_key.empty() || secret_key.empty() || timestamp.size() != 16 || timestamp[8] != 'T' ||
         timestamp[15] != 'Z' || !ScopePart(region) || !ScopePart(service) || canonical_request.empty() ||
         signed_headers.empty())
@@ -66,9 +66,22 @@ bool SignAwsV4(std::string_view access_key, std::string_view secret_key, std::st
     auto kservice = Hmac(kregion.data(), kregion.size(), service);
     auto ksigning = Hmac(kservice.data(), kservice.size(), "aws4_request");
 
-    auto signature = Hmac(ksigning.data(), ksigning.size(), to_sign);
-    authorization = "AWS4-HMAC-SHA256 Credential=" + std::string(access_key) + "/" + scope +
-                    ", SignedHeaders=" + std::string(signed_headers) + ", Signature=" + Hex(signature);
+    signature = Hex(Hmac(ksigning.data(), ksigning.size(), to_sign));
+    return true;
+}
+
+bool SignAwsV4(std::string_view access_key, std::string_view secret_key, std::string_view timestamp,
+               std::string_view region, std::string_view service, std::string_view canonical_request,
+               std::string_view signed_headers, std::string &authorization) {
+    authorization.clear();
+    std::string signature;
+    if (!SignAwsV4Query(access_key, secret_key, timestamp, region, service, canonical_request,
+                        signed_headers, signature))
+        return false;
+    authorization = "AWS4-HMAC-SHA256 Credential=" + std::string(access_key) + "/" +
+                    std::string(timestamp.substr(0, 8)) + "/" + std::string(region) + "/" +
+                    std::string(service) + "/aws4_request, SignedHeaders=" + std::string(signed_headers) +
+                    ", Signature=" + signature;
     return true;
 }
 } // namespace cloud_metadata::client

@@ -41,4 +41,18 @@ Result Delete(Service &bucket, const void *key, std::size_t key_size, const void
 Result List(Service &bucket, const void *prefix, std::size_t prefix_size, const void *token,
             std::size_t token_size, wire::ListOptions options, void *output, std::size_t capacity,
             wire::Reply &reply);
+
+// Reply bytes_written and count are the URL and header byte lengths.
+// The optional header is a single "name: value" line. Neither output is NUL-terminated.
+Result PresignDownload(Service &bucket, const void *key, std::size_t key_size, std::uint32_t expires_in,
+                       void *url, std::size_t url_capacity, void *header, std::size_t header_capacity,
+                       wire::Reply &reply);
+
+Result PresignUpload(Service &bucket, const void *key, std::size_t key_size, std::uint32_t expires_in,
+                     void *url, std::size_t url_capacity, void *header, std::size_t header_capacity,
+                     wire::Reply &reply);
+
+Result PresignUploadAllowOverwrite(Service &bucket, const void *key, std::size_t key_size,
+                                  std::uint32_t expires_in, void *url, std::size_t url_capacity,
+                                  void *header, std::size_t header_capacity, wire::Reply &reply);
 } // namespace bucket::client

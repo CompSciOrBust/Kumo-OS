@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include "../../bucket/source/s3_credentials.hpp"
 
 #include <rapidjson/document.h>
 
@@ -81,10 +82,22 @@ bool VisibleAscii(std::string_view value, std::size_t limit) {
 }
 
 bool ParsePublisher(const Value &value, PublisherConfig &out) {
-    if (!HasFields(value, {"provider", "topic"}) || AsString(value["provider"]) != "gcp")
+    if (!HasFields(value, {"provider", "topic"}))
         return false;
     auto topic = AsString(value["topic"]);
-    if (!ValidResource(topic, "topics/"))
+    const auto provider = AsString(value["provider"]);
+    std::string host, region;
+    if (provider == "aws") {
+        if (ParseSnsTopic(topic, host, region))
+            out.provider = Provider::AwsSns;
+        else if (ParseSqsQueue(topic, host, region))
+            out.provider = Provider::Aws;
+        else
+            return false;
+        out.topic = topic;
+        return true;
+    }
+    if (provider != "gcp" || !ValidResource(topic, "topics/"))
         return false;
     out.provider = Provider::Gcp;
     out.topic = topic;
@@ -93,12 +106,31 @@ bool ParsePublisher(const Value &value, PublisherConfig &out) {
 
 bool ParseSubscription(const Value &value, SubscriptionConfig &out) {
     if (!HasFields(value, {"provider", "mode", "subscription"},
-                   {"path", "audience", "service_account_email"}) ||
-        AsString(value["provider"]) != "gcp")
+                   {"path", "audience", "service_account_email"}))
         return false;
 
     const auto resource = AsString(value["subscription"]);
-    if (!ValidResource(resource, "subscriptions/"))
+    const auto provider = AsString(value["provider"]);
+    std::string host, region;
+    if (provider == "aws") {
+        if (AsString(value["mode"]) == "push") {
+            if (value.MemberCount() != 4 || !value.HasMember("path") ||
+                !ValidPushPath(AsString(value["path"])) || !ParseSnsTopic(resource, host, region))
+                return false;
+            out.provider = Provider::AwsSns;
+            out.mode = DeliveryMode::Push;
+            out.push.path = AsString(value["path"]);
+        } else {
+            if (value.MemberCount() != 3 || AsString(value["mode"]) != "pull" ||
+                !ParseSqsQueue(resource, host, region))
+                return false;
+            out.provider = Provider::Aws;
+            out.mode = DeliveryMode::Pull;
+        }
+        out.subscription = resource;
+        return true;
+    }
+    if (provider != "gcp" || !ValidResource(resource, "subscriptions/"))
         return false;
     out.provider = Provider::Gcp;
     out.subscription = resource;
@@ -144,6 +176,67 @@ bool ParseAliases(const Value &value, std::vector<Entry> &entries, bool (*parse)
 
 } // namespace
 
+bool ParseSnsTopic(std::string_view arn, std::string &host, std::string &region) {
+    const bool china = arn.starts_with("arn:aws-cn:sns:");
+    const bool gov = arn.starts_with("arn:aws-us-gov:sns:");
+    const std::string_view prefix = china ? "arn:aws-cn:sns:" : gov ? "arn:aws-us-gov:sns:" : "arn:aws:sns:";
+    if (!arn.starts_with(prefix) || arn.size() > 512)
+        return false;
+    arn.remove_prefix(prefix.size());
+    const auto colon = arn.find(':');
+    if (colon == arn.npos)
+        return false;
+    const auto r = arn.substr(0, colon);
+    if (r.size() < 5 || r.size() > 32 ||
+        !std::ranges::all_of(r, [](char c) { return AsciiLowerOrDigit(c) || c == '-'; }) ||
+        china != r.starts_with("cn-") || gov != r.starts_with("us-gov-"))
+        return false;
+    arn.remove_prefix(colon + 1);
+    if (arn.size() < 14 || arn[12] != ':' ||
+        !std::ranges::all_of(arn.substr(0, 12), [](char c) { return c >= '0' && c <= '9'; }))
+        return false;
+    const auto topic = arn.substr(13);
+    if (topic.empty() || topic.size() > 256 || !std::ranges::all_of(topic, [](char c) {
+            return AsciiLowerOrDigit(c) || (c >= 'A' && c <= 'Z') || c == '-' || c == '_';
+        }))
+        return false;
+    region = r;
+    host = "sns." + region + (china ? ".amazonaws.com.cn" : ".amazonaws.com");
+    return true;
+}
+
+bool ParseSqsQueue(std::string_view url, std::string &host, std::string &region) {
+    if (!url.starts_with("https://sqs.") || url.size() > 512)
+        return false;
+    url.remove_prefix(8);
+    const auto slash = url.find('/');
+    if (slash == url.npos)
+        return false;
+    const auto hostname = url.substr(0, slash);
+    auto rest = hostname.substr(4);
+    const auto dot = rest.find('.');
+    if (dot == rest.npos)
+        return false;
+    const auto r = rest.substr(0, dot);
+    if (r.size() < 5 || r.size() > 32 ||
+        !std::ranges::all_of(r, [](char c) { return AsciiLowerOrDigit(c) || c == '-'; }) ||
+        rest.substr(dot) != (r.starts_with("cn-") ? ".amazonaws.com.cn" : ".amazonaws.com"))
+        return false;
+    rest = url.substr(slash + 1);
+    if (rest.size() < 14 || rest[12] != '/' ||
+        !std::ranges::all_of(rest.substr(0, 12), [](char c) { return c >= '0' && c <= '9'; }))
+        return false;
+    const auto queue = rest.substr(13);
+    // FIFO needs group/deduplication semantics absent from the V1 client contract.
+    if (queue.empty() || queue.size() > 80 || !std::ranges::all_of(queue, [](char c) {
+            return AsciiLowerOrDigit(c) || (c >= 'A' && c <= 'Z') || c == '-' || c == '_';
+        }))
+        return false;
+    host = hostname;
+    region = r;
+    return true;
+}
+
 bool ValidAlias(std::string_view alias) {
     return !alias.empty() && alias.size() <= MaxAliasBytes && AsciiLowerOrDigit(alias.front()) &&
            std::ranges::all_of(alias, [](char ch) { return AsciiLowerOrDigit(ch) || ch == '-' || ch == '_'; });
@@ -156,11 +249,36 @@ bool ParseConfig(std::string_view json, Config &out) {
     rapidjson::Document document;
     document.Parse<rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag>(json.data(), json.size());
     if (document.HasParseError() ||
-        !HasFields(document, {"version"}, {"push_enabled", "publishers", "subscriptions"}) ||
+        !HasFields(document, {"version"}, {"push_enabled", "publishers", "subscriptions", "aws"}) ||
         !document["version"].IsUint() || document["version"].GetUint() != 1)
         return false;
 
     Config parsed;
+    if (document.HasMember("aws")) {
+        const auto &aws = document["aws"];
+        if (!aws.IsObject() || !aws.HasMember("type"))
+            return false;
+        const auto type = AsString(aws["type"]);
+        if (type == "ec2_instance") {
+            if (!HasFields(aws, {"type"}))
+                return false;
+        } else if (type == "aws_access_key") {
+            if (!HasFields(aws, {"type", "access_key_id", "secret_access_key"}, {"session_token"}))
+                return false;
+            parsed.aws.type = type;
+            parsed.aws.access_key_id = AsString(aws["access_key_id"]);
+            parsed.aws.secret_access_key = AsString(aws["secret_access_key"]);
+            if (aws.HasMember("session_token")) {
+                parsed.aws.session_token = AsString(aws["session_token"]);
+                if (parsed.aws.session_token.empty())
+                    return false;
+            }
+            if (!bucket::s3::ValidCredentials(
+                    {parsed.aws.access_key_id, parsed.aws.secret_access_key, parsed.aws.session_token}))
+                return false;
+        } else
+            return false;
+    }
     if (document.HasMember("push_enabled")) {
         if (!document["push_enabled"].IsBool())
             return false;
@@ -178,7 +296,7 @@ bool ParseConfig(std::string_view json, Config &out) {
     std::set<std::string_view> subscriptions;
     std::set<std::string_view> paths;
     for (const auto &entry : parsed.subscriptions) {
-        if (!subscriptions.insert(entry.subscription).second)
+        if (entry.provider != Provider::AwsSns && !subscriptions.insert(entry.subscription).second)
             return false;
         if (entry.mode == DeliveryMode::Push && !paths.insert(entry.push.path).second)
             return false;

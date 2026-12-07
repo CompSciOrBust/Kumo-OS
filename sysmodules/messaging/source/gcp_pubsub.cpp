@@ -1,5 +1,6 @@
 #include "gcp_pubsub.hpp"
 #include "platform.hpp"
+#include "provider_support.hpp"
 
 #include <cloud_metadata/client.hpp>
 #include <curl/curl.h>
@@ -14,16 +15,9 @@
 #include <set>
 
 namespace messaging {
-namespace {
+using namespace detail;
 
-struct HttpReply {
-    Status transport = Status::Unavailable;
-    long status = 0;
-    CURLcode curl_code = CURLE_OK;
-    std::string body;
-    std::string cache_control;
-    std::string age;
-};
+namespace detail {
 
 constexpr std::size_t MaxResponseBytes = 64 * 1024;
 
@@ -167,7 +161,7 @@ PublishResult ParseResponse(long status, const std::string &body) {
     return {Status::Ok, std::string(id)};
 }
 
-} // namespace
+} // namespace detail
 
 bool ValidAttributes(std::string_view json) {
     if (json.empty())
@@ -189,7 +183,7 @@ bool ValidAttributes(std::string_view json) {
     return true;
 }
 
-namespace {
+namespace detail {
 std::size_t ReadCacheHeaders(char *data, std::size_t size, std::size_t count, void *context) {
     auto &response = *static_cast<HttpReply *>(context);
     if (size && count > 8192 / size)
@@ -349,7 +343,7 @@ bool ReadMessage(const rapidjson::Value &value, Delivery &delivery) {
     return !delivery.payload.empty() || !delivery.attributes.empty();
 }
 
-} // namespace
+} // namespace detail
 
 PublishResult PublishGcp(std::string_view topic, std::string_view payload, std::string_view attributes_json) {
     const auto reply = RequestGcp(topic, ":publish", BuildBody(payload, attributes_json), 15);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "push_auth.hpp"
+#include "sns_auth.hpp"
 #include "subscriber.hpp"
 
 #include <atomic>
@@ -19,6 +20,7 @@ class PushGateway {
 
     Receiver &receiver_;
     PushAuth auth_;
+    SnsAuth sns_auth_;
     std::vector<const SubscriptionConfig *> routes_;
     Thread thread_{};
     bool started_ = false;

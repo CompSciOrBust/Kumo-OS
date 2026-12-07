@@ -6,6 +6,8 @@
 
 namespace messaging {
 
+Result InitializePushCrypto();
+
 enum class Authentication { Valid, Invalid, Unavailable };
 
 class PushAuth {

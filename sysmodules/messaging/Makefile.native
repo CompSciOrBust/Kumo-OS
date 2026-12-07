@@ -15,7 +15,7 @@ TLS_CONFIG := $(abspath ../ssl/include)
 TLS_INCLUDES := -I$(TLS_SOURCE)/include -I$(TLS_SOURCE)/tf-psa-crypto/include \
     -I$(TLS_SOURCE)/tf-psa-crypto/drivers/builtin/include -I$(TLS_BUILD)/library \
     -I$(TLS_BUILD)/tf-psa-crypto/include -I$(TLS_CONFIG)
-TLS_FLAGS := -DTF_PSA_CRYPTO_USER_CONFIG_FILE=\"ssl_psa_config.h\"
+TLS_FLAGS := -DMBEDTLS_USER_CONFIG_FILE=\"ssl_mbedtls_config.h\" -DTF_PSA_CRYPTO_USER_CONFIG_FILE=\"ssl_psa_config.h\"
 TLS_LIB := $(TLS_BUILD)/tf-psa-crypto/core/libtfpsacrypto.a
 
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
@@ -29,14 +29,14 @@ CXXFLAGS := $(ARCH) -O2 -g -fPIE -ffunction-sections -fdata-sections \
 LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,now
 SOURCES := $(wildcard source/*.cpp)
 OBJECTS := $(patsubst source/%.cpp,$(BUILD)/%.o,$(SOURCES)) \
-    $(BUILD)/object_server.o $(BUILD)/object_workers.o $(BUILD)/cloud_client.o $(BUILD)/agw_client.o
+    $(BUILD)/object_server.o $(BUILD)/object_workers.o $(BUILD)/cloud_client.o $(BUILD)/aws_signing.o $(BUILD)/agw_client.o
 .PHONY: all clean
 all: $(TARGET).nso $(TARGET).npdm
 
 $(TLS_STAMP): ../ssl/Makefile.native $(wildcard ../ssl/include/*.h)
 	$(MAKE) -C ../ssl -f Makefile.native DEVKITPRO="$(DEVKITPRO)" BUILD="$(TLS_NATIVE_BUILD)" "$@"
 
-$(BUILD)/push_auth.o: $(TLS_STAMP)
+$(BUILD)/push_auth.o $(BUILD)/sns_verify.o: $(TLS_STAMP)
 $(BUILD)/%.o: source/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
@@ -49,12 +49,15 @@ $(BUILD)/object_workers.o: ../common/source/ipc/kumo_ipc_object_workers.cpp
 $(BUILD)/cloud_client.o: ../cloud_metadata/sdk/source/client.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(BUILD)/aws_signing.o: ../cloud_metadata/sdk/source/aws_signing.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 $(BUILD)/agw_client.o: ../api_gateway/sdk/source/client.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 $(TARGET).elf: $(OBJECTS) $(TLS_STAMP)
 	@mkdir -p $(OUT)
-	$(CXX) $(LDFLAGS) $(OBJECTS) $(TLS_LIB) -L$(DEVKITPRO)/portlibs/switch/lib -lcurl -lz \
+	$(CXX) $(LDFLAGS) $(OBJECTS) $(TLS_BUILD)/library/libmbedx509.a $(TLS_LIB) -L$(DEVKITPRO)/portlibs/switch/lib -lcurl -lz \
 	    -L$(DEVKITPRO)/libnx/lib -lnx -o $@
 $(TARGET).nso: $(TARGET).elf
 	$(DEVKITPRO)/tools/bin/elf2nso $< $@

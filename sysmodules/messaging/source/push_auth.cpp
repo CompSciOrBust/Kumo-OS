@@ -270,11 +270,22 @@ void PushAuth::Refresh() {
     }
 }
 
-Result PushAuth::Start() {
+Result InitializePushCrypto() {
+    // Both push verifiers start on the main thread before they launch workers.
+    static bool initialized = false;
+    if (initialized)
+        return 0;
     mbedtls_threading_set_alt(InitMutex, FreeMutex, LockMutex, UnlockMutex, InitCondition, FreeCondition,
                               SignalCondition, BroadcastCondition, WaitCondition);
     if (R_FAILED(timeInitialize()) || R_FAILED(csrngInitialize()) || psa_crypto_init() != PSA_SUCCESS)
         return MAKERESULT(ResultModule, static_cast<u32>(Error::Unavailable));
+    initialized = true;
+    return 0;
+}
+
+Result PushAuth::Start() {
+    if (const auto result = InitializePushCrypto(); R_FAILED(result))
+        return result;
     const auto created = threadCreate(&thread_, [](void *context) {
         static_cast<PushAuth *>(context)->Refresh();
     }, this, nullptr, 64 * 1024, 44, -2);

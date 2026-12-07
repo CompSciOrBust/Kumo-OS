@@ -1,3 +1,4 @@
+#include "aws_request.hpp"
 #include "config.hpp"
 #include "publisher.hpp"
 #include "subscriber.hpp"
@@ -164,6 +165,8 @@ int main() {
         return 1;
     }
 
+    ConfigureAws(runtime.config.aws);
+
     const bool has_pull = std::ranges::any_of(runtime.config.subscriptions, [](const auto &subscription) {
         return subscription.mode == DeliveryMode::Pull;
     });
@@ -173,7 +176,8 @@ int main() {
                           });
     const bool has_publish = !runtime.config.publishers.empty();
     if (((has_publish || has_pull || has_push) &&
-         (R_FAILED(socketInitializeDefault()) || curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)) ||
+         (R_FAILED(timeInitialize()) || R_FAILED(socketInitializeDefault()) ||
+          curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)) ||
         (has_publish && R_FAILED(runtime.publish.Start())) ||
         ((has_pull || has_push) && R_FAILED(runtime.receiver.Start(runtime.config)))) {
         Log("[messaging] transport or worker initialization failed\n");

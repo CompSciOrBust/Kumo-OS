@@ -19,6 +19,9 @@ constexpr std::size_t MaxBody = 64 * 1024;
 struct PendingClaim {
     const SubscriptionConfig *config;
     u64 sequence;
+    bool authenticating = false;
+    u64 deadline = 0;
+    SnsMessage sns{};
 };
 
 std::string_view GetBearer(const agw::sdk::Request &request) {
@@ -61,6 +64,30 @@ unsigned Admit(PushAuth &auth, Receiver &receiver, const agw::sdk::Request &requ
                               std::move(delivery)) ? 0 : 503;
 }
 
+unsigned ReadSnsRequest(const agw::sdk::Request &request, const SubscriptionConfig &config,
+                        SnsMessage &message) {
+    if (request.method != agw::Method::Post || request.path != config.push.path || request.streaming_body)
+        return 400;
+    if (request.transport != 2)
+        return 403;
+    u64 wall = 0;
+    if (R_FAILED(timeGetCurrentTime(TimeType_NetworkSystemClock, &wall)) || wall < 1577836800)
+        return 503;
+    const std::string_view body(reinterpret_cast<const char *>(request.body.data()), request.body.size());
+    if (!ParseSnsMessage(body, config.subscription, wall, message))
+        return 400;
+    std::string_view type, topic, id;
+    if (!agw::sdk::SingleHeader(request.Headers(), "x-amz-sns-message-type", type) ||
+        !agw::sdk::SingleHeader(request.Headers(), "x-amz-sns-topic-arn", topic) ||
+        !agw::sdk::SingleHeader(request.Headers(), "x-amz-sns-message-id", id) || topic != message.topic ||
+        id != message.id ||
+        type != (message.type == SnsType::Notification               ? "Notification"
+                 : message.type == SnsType::SubscriptionConfirmation ? "SubscriptionConfirmation"
+                                                                     : "UnsubscribeConfirmation"))
+        return 400;
+    return 0;
+}
+
 Result Complete(agw::sdk::Client &gateway, u64 sequence, unsigned status) {
     std::array<std::byte, 64> scratch{};
     constexpr agw::sdk::Header challenge{"WWW-Authenticate", "Bearer"};
@@ -76,9 +103,17 @@ Result PushGateway::Start(const Config &config) {
         if (entry.mode == DeliveryMode::Push)
             routes_.push_back(&entry);
     }
-    const auto auth = auth_.Start();
-    if (R_FAILED(auth))
-        return auth;
+    const bool gcp = std::ranges::any_of(routes_, [](const auto *c) { return c->provider == Provider::Gcp; });
+    const bool sns =
+        std::ranges::any_of(routes_, [](const auto *c) { return c->provider == Provider::AwsSns; });
+    if (gcp) {
+        if (const auto result = auth_.Start(); R_FAILED(result))
+            return result;
+    }
+    if (sns) {
+        if (const auto result = sns_auth_.Start(); R_FAILED(result))
+            return result;
+    }
     const auto created = threadCreate(&thread_, [](void *context) {
         static_cast<PushGateway *>(context)->Run();
     }, this, nullptr, 64 * 1024, 44, -2);
@@ -161,15 +196,47 @@ void PushGateway::Run() {
                     connected = false;
                     break;
                 }
-                const auto status = receiver_.NextPushResponse(*claim->config);
+                unsigned status = 0;
                 if (check == agw::sdk::StaleRequest || cancelled) {
-                    receiver_.FinishPush(*claim->config, Status::StaleReceipt);
-                } else if (!status) {
-                    ++claim;
-                    continue;
+                    if (!claim->authenticating)
+                        receiver_.FinishPush(*claim->config, Status::StaleReceipt);
                 } else {
+                    if (claim->authenticating) {
+                        if (now >= claim->deadline)
+                            status = 503;
+                        else {
+                            const auto verified = sns_auth_.Verify(claim->sns);
+                            if (verified == Authentication::Invalid)
+                                status = 403;
+                            else if (verified == Authentication::Valid) {
+                                if (claim->sns.type == SnsType::Notification) {
+                                    if (receiver_.OfferPush(*claim->config, claim->sequence, claim->deadline,
+                                                            std::move(claim->sns.delivery)))
+                                        claim->authenticating = false;
+                                    else
+                                        status = 503;
+                                } else if (claim->sns.type == SnsType::SubscriptionConfirmation) {
+                                    const auto confirmed = sns_auth_.Confirm(claim->sns);
+                                    if (confirmed == Status::Ok)
+                                        status = 204;
+                                    else if (confirmed != Status::Pending)
+                                        status = 503;
+                                } else {
+                                    // An unsubscribe notice never silently resubscribes the endpoint.
+                                    status = 204;
+                                }
+                            }
+                        }
+                    } else
+                        status = receiver_.NextPushResponse(*claim->config);
+                    if (!status) {
+                        ++claim;
+                        continue;
+                    }
                     const auto result = Complete(gateway, claim->sequence, status);
-                    receiver_.FinishPush(*claim->config, R_SUCCEEDED(result) ? Status::Ok : Status::OutcomeUnknown);
+                    if (!claim->authenticating)
+                        receiver_.FinishPush(*claim->config,
+                                             R_SUCCEEDED(result) ? Status::Ok : Status::OutcomeUnknown);
                     if (R_FAILED(result) && result != agw::sdk::StaleRequest) {
                         connected = false;
                         break;
@@ -198,8 +265,21 @@ void PushGateway::Run() {
 
                 const SubscriptionConfig *config = request.route_id && request.route_id <= routes_.size()
                     ? routes_[request.route_id - 1] : nullptr;
-                const auto status = config && pending.size() < agw::MaxClaimsPerController
-                    ? Admit(auth_, receiver_, request, *config) : 503;
+                unsigned status = 503;
+                PendingClaim incoming{config, request.sequence};
+                if (config && pending.size() < 8) {
+                    if (config->provider == Provider::AwsSns) {
+                        status = ReadSnsRequest(request, *config, incoming.sns);
+                        const auto deadline = armTicksToNs(request.deadline);
+                        if (!status && deadline <= now + CompletionMargin)
+                            status = 503;
+                        incoming.deadline =
+                            std::min(deadline > CompletionMargin ? deadline - CompletionMargin : 0,
+                                     now + MaxProcessingTime);
+                        incoming.authenticating = true;
+                    } else
+                        status = Admit(auth_, receiver_, request, *config);
+                }
                 if (status) {
                     const auto result = Complete(gateway, request.sequence, status);
                     if (R_FAILED(result) && result != agw::sdk::StaleRequest) {
@@ -207,7 +287,7 @@ void PushGateway::Run() {
                         break;
                     }
                 } else {
-                    pending.push_back({config, request.sequence});
+                    pending.push_back(std::move(incoming));
                 }
             }
             if (!connected)
@@ -217,7 +297,8 @@ void PushGateway::Run() {
         ready_ = false;
         gateway.Close();
         for (const auto &claim : pending)
-            receiver_.FinishPush(*claim.config, Status::OutcomeUnknown);
+            if (!claim.authenticating)
+                receiver_.FinishPush(*claim.config, Status::OutcomeUnknown);
         if (!stopping_)
             svcSleepThread(retry);
     }

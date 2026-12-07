@@ -2,7 +2,7 @@
 #include "push_auth.hpp"
 #include "provider_support.hpp"
 #include <kumo/cloud/google_auth.hpp>
-#include <kumo/cloud/credential_file.hpp>
+#include <kumo/cloud/credential_secret.hpp>
 #include <mutex>
 #include <switch.h>
 
@@ -63,14 +63,20 @@ bool LoadCredentials(Config &config, std::string &invalid_alias) {
 
         invalid_alias = entry.alias;
         auto identity = std::make_shared<RequestCredential>();
-        if (source.type == CredentialType::AwsCredentialsFile) {
-            if (!LoadAwsCredentials(source.path, source.profile, identity->aws))
+        if (source.type == CredentialType::AwsCredentialsFile || source.type == CredentialType::AwsSecretRef) {
+            const bool loaded = source.type == CredentialType::AwsSecretRef
+                ? LoadAwsSecretCredential(source.alias, source.profile, identity->aws)
+                : LoadAwsCredentials(source.path, source.profile, identity->aws);
+            if (!loaded)
                 return false;
         } else {
             if (R_FAILED(InitializeMessagingCrypto()))
                 return false;
             ServiceAccount account;
-            if (!LoadGoogleServiceAccount(source.path, account))
+            const bool loaded = source.type == CredentialType::GcpSecretRef
+                ? LoadGoogleSecretCredential(source.alias, account)
+                : LoadGoogleServiceAccount(source.path, account);
+            if (!loaded)
                 return false;
             identity->google = std::make_shared<GoogleToken>(std::move(account));
         }

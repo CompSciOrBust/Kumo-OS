@@ -26,6 +26,7 @@
         "time:u",
         "sfdnsres",
         "nifm:u",
+        "sec:get",
         "cld:meta"
     ],
     "kernel_capabilities": [

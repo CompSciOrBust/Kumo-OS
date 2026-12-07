@@ -25,6 +25,7 @@ void CheckConfig() {
             "orders": {"provider": "aws", "region": "us-east-1", "secret": "orders"},
             "reports": {
                 "provider": "gcp", "secret": "projects/reports-prod/secrets/key", "version": "5",
+                "allowed_program_ids": ["0x01000000000010FD"],
                 "credential": {"type": "gcp_service_account_file", "path": "system:/credentials/reports.json"}
             },
             "jobs": {"provider": "gcp", "secret": "projects/123/secrets/key"}
@@ -36,12 +37,17 @@ void CheckConfig() {
     assert(config.at("orders").credential.type == CredentialType::Ec2Instance);
     assert(config.at("reports").credential.type == CredentialType::GcpServiceAccountFile);
     assert(config.at("reports").version == "5");
+    assert(config.at("reports").allowed_program_ids == std::vector<std::uint64_t>{0x01000000000010FD});
     assert(config.at("jobs").credential.type == CredentialType::GceInstance);
     assert(config.at("jobs").version == "latest");
 
     for (const auto bad : {
         R"({"provider":"gcp","secret":"projects/x/secrets/y","credential":{"type":"ec2_instance"}})",
         R"({"provider":"gcp","secret":"projects/x/secrets/y","credential":"missing"})",
+        R"({"provider":"gcp","secret":"projects/x/secrets/y","credential":{"type":"secret_ref","alias":"other"}})",
+        R"({"provider":"gcp","secret":"projects/x/secrets/y","allowed_program_ids":[]})",
+        R"({"provider":"gcp","secret":"projects/x/secrets/y","allowed_program_ids":["0x0000000000000000"]})",
+        R"({"provider":"gcp","secret":"projects/x/secrets/y","allowed_program_ids":["0x01000000000010FD","0x01000000000010fd"]})",
         R"({"provider":"gcp","secret":"projects/x/secrets/y?option=1"})",
         R"({"provider":"gcp","secret":"projects/x/locations/europe-west1/secrets/y"})",
         R"({"provider":"aws","region":"us-east-1","secret":"arn:aws:secretsmanager:eu-west-2:123456789012:secret:x"})",
@@ -57,6 +63,30 @@ void CheckConfig() {
         "dup":{"provider":"gcp","secret":"projects/x/secrets/z"}
     }})", config, alias));
     assert(alias == "dup" && config.size() == 4);
+}
+
+void CheckCredentialReferences() {
+    using namespace kumo::cloud;
+    rapidjson::Document doc;
+    doc.Parse(R"({
+        "credentials": {"reader": {"type":"secret_ref","alias":"credential"}},
+        "named": {"credential":"reader"},
+        "inline": {"credential":{"type":"secret_ref","alias":"aws-credential","profile":"read"}},
+        "bad": {"credential":{"type":"secret_ref","alias":"../bad"}}
+    })");
+    CredentialMap map;
+    CredentialConfig source;
+    assert(ParseCredentialMap(doc, map));
+    assert(!ResolveCredential(doc["named"], map, Cloud::Aws, source));
+    assert(ResolveCredential(doc["named"], map, Cloud::Aws, source, true));
+    assert(source.type == CredentialType::AwsSecretRef && source.alias == "credential" &&
+           source.profile == "default");
+    assert(ResolveCredential(doc["named"], map, Cloud::Gcp, source, true));
+    assert(source.type == CredentialType::GcpSecretRef && source.alias == "credential" && source.profile.empty());
+    assert(ResolveCredential(doc["inline"], map, Cloud::Aws, source, true));
+    assert(source.alias == "aws-credential" && source.profile == "read");
+    assert(!ResolveCredential(doc["inline"], map, Cloud::Gcp, source, true));
+    assert(!ResolveCredential(doc["bad"], map, Cloud::Aws, source, true));
 }
 
 void CheckResponse(Cloud cloud, long code, std::string json, Status status, std::string_view bytes = {}) {
@@ -97,5 +127,6 @@ void CheckResponses() {
 
 int main() {
     CheckConfig();
+    CheckCredentialReferences();
     CheckResponses();
 }

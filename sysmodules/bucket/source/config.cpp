@@ -62,7 +62,7 @@ bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&e
                 return false;
             bucket.region = region;
         }
-        if (!ResolveCredential(entry, credentials, aws ? Cloud::Aws : Cloud::Gcp, bucket.credential))
+        if (!ResolveCredential(entry, credentials, aws ? Cloud::Aws : Cloud::Gcp, bucket.credential, true))
             return false;
         candidate.buckets.push_back(std::move(bucket));
     }

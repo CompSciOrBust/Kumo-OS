@@ -3,7 +3,7 @@
 #include "s3_backend.hpp"
 #include <algorithm>
 #include <curl/curl.h>
-#include <kumo/cloud/credential_file.hpp>
+#include <kumo/cloud/credential_secret.hpp>
 #include <kumo/cloud/google_auth.hpp>
 #include <mbedtls/platform_time.h>
 #include <mbedtls/threading.h>
@@ -151,18 +151,26 @@ int main() {
         case CredentialType::Ec2Instance:
             credential->backend = std::make_unique<bucket::s3::Backend>(entry.region);
             break;
-        case CredentialType::AwsCredentialsFile: {
+        case CredentialType::AwsCredentialsFile:
+        case CredentialType::AwsSecretRef: {
             AwsCredentials keys;
-            if (LoadAwsCredentials(source.path, source.profile, keys))
+            const bool loaded = source.type == CredentialType::AwsSecretRef
+                ? LoadAwsSecretCredential(source.alias, source.profile, keys)
+                : LoadAwsCredentials(source.path, source.profile, keys);
+            if (loaded)
                 credential->backend = std::make_unique<bucket::s3::Backend>(entry.region, std::move(keys));
             break;
         }
         case CredentialType::GceInstance:
             credential->backend = std::make_unique<bucket::gcs::Backend>();
             break;
-        case CredentialType::GcpServiceAccountFile: {
+        case CredentialType::GcpServiceAccountFile:
+        case CredentialType::GcpSecretRef: {
             ServiceAccount account;
-            if (LoadGoogleServiceAccount(source.path, account))
+            const bool loaded = source.type == CredentialType::GcpSecretRef
+                ? LoadGoogleSecretCredential(source.alias, account)
+                : LoadGoogleServiceAccount(source.path, account);
+            if (loaded)
                 credential->backend = std::make_unique<bucket::gcs::Backend>(std::move(account));
             break;
         }

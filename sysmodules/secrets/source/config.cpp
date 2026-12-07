@@ -1,5 +1,7 @@
 #include "config.hpp"
 
+#include <charconv>
+
 namespace secrets {
 namespace {
 using namespace kumo::cloud;
@@ -72,12 +74,34 @@ bool ValidGcpVersion(std::string_view version) {
     return version.front() != '0' && std::ranges::all_of(version, Digit);
 }
 
+bool ParseAllowedPrograms(const Value &resource, std::vector<std::uint64_t> &out) {
+    if (!resource.HasMember("allowed_program_ids"))
+        return true;
+    const auto &ids = resource["allowed_program_ids"];
+    if (!ids.IsArray() || ids.Empty() || ids.Size() > 32)
+        return false;
+    for (const auto &element : ids.GetArray()) {
+        auto id = AsString(element);
+        if (id.size() != 18 || !id.starts_with("0x"))
+            return false;
+        id.remove_prefix(2);
+        std::uint64_t value = 0;
+        const auto end = id.data() + id.size();
+        const auto parsed = std::from_chars(id.data(), end, value, 16);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || value == 0 ||
+            std::ranges::find(out, value) != out.end())
+            return false;
+        out.push_back(value);
+    }
+    return true;
+}
+
 bool ParseResource(const Value &value, const CredentialMap &credentials, Resource &resource) {
     if (!value.IsObject() || !value.HasMember("provider"))
         return false;
     const auto provider = AsString(value["provider"]);
     if (provider == "aws") {
-        if (!HasFields(value, {"provider", "secret", "region"}, {"credential", "version_id"}))
+        if (!HasFields(value, {"provider", "secret", "region"}, {"credential", "version_id", "allowed_program_ids"}))
             return false;
         resource.cloud = Cloud::Aws;
         resource.secret = AsString(value["secret"]);
@@ -90,7 +114,7 @@ bool ParseResource(const Value &value, const CredentialMap &credentials, Resourc
         if (!ValidAws(resource))
             return false;
     } else if (provider == "gcp") {
-        if (!HasFields(value, {"provider", "secret"}, {"credential", "version"}))
+        if (!HasFields(value, {"provider", "secret"}, {"credential", "version", "allowed_program_ids"}))
             return false;
         resource.cloud = Cloud::Gcp;
         resource.secret = AsString(value["secret"]);
@@ -100,7 +124,8 @@ bool ParseResource(const Value &value, const CredentialMap &credentials, Resourc
     } else {
         return false;
     }
-    return ResolveCredential(value, credentials, resource.cloud, resource.credential);
+    return ParseAllowedPrograms(value, resource.allowed_program_ids) &&
+           ResolveCredential(value, credentials, resource.cloud, resource.credential);
 }
 } // namespace
 

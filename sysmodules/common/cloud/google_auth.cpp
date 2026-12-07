@@ -6,19 +6,23 @@
 
 namespace kumo::cloud {
 
-bool LoadGoogleServiceAccount(const std::string &path, ServiceAccount &out) {
-    std::string text;
+bool ValidateGoogleServiceAccount(std::string_view text, ServiceAccount &out) {
     ServiceAccount account;
-    const bool loaded =
-        ReadFile(path.c_str(), 32768, text) && ParseServiceAccount(text.data(), text.size(), account);
-    EraseSecret(text);
     std::string validation;
-    if (!loaded || !SignJwt(account.private_key, "validation", validation)) {
+    if (!ParseServiceAccount(text.data(), text.size(), account) ||
+        !SignJwt(account.private_key, "validation", validation)) {
         EraseSecret(account.private_key);
         return false;
     }
     out = std::move(account);
     return true;
+}
+
+bool LoadGoogleServiceAccount(const std::string &path, ServiceAccount &out) {
+    std::string text;
+    const bool loaded = ReadFile(path.c_str(), 32768, text) && ValidateGoogleServiceAccount(text, out);
+    EraseSecret(text);
+    return loaded;
 }
 
 bool GoogleServiceAccountToken::Get(std::int64_t wall, std::uint64_t monotonic, GoogleTokenExchange exchange,

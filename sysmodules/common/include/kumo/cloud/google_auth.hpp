@@ -8,6 +8,9 @@ namespace kumo::cloud {
 inline constexpr char GoogleTokenUrl[] = "https://oauth2.googleapis.com/token";
 using GoogleTokenExchange = bool (*)(const std::string &form, std::string &response);
 
+// Parses and validates a provisioned Google service-account key.
+bool ValidateGoogleServiceAccount(std::string_view text, ServiceAccount &out);
+
 // Loads and validates a provisioned Google service-account key.
 bool LoadGoogleServiceAccount(const std::string &path, ServiceAccount &out);
 

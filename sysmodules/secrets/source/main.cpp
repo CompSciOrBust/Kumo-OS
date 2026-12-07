@@ -300,6 +300,14 @@ class Root final : public ServiceObject {
         if (resource == runtime_.config.end())
             return Failure(Status::NotFound);
 
+        const auto &allowed = resource->second.allowed_program_ids;
+        if (!allowed.empty()) {
+            u64 program_id = 0;
+            if (R_FAILED(pminfoGetProgramId(&program_id, pid)) ||
+                std::ranges::find(allowed, program_id) == allowed.end())
+                return Failure(Status::AccessDenied);
+        }
+
         auto *operation = new (std::nothrow) Operation(runtime_.workers);
         if (!operation)
             return Failure(Status::Busy);
@@ -357,6 +365,14 @@ int main() {
     if (R_FAILED(socketInitializeDefault()) || curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK ||
         R_FAILED(runtime.workers.Start())) {
         Log("[secrets] transport or worker initialization failed\n");
+        return 1;
+    }
+
+    const bool restricted = std::ranges::any_of(runtime.config, [](const auto &entry) {
+        return !entry.second.allowed_program_ids.empty();
+    });
+    if (restricted && R_FAILED(pminfoInitialize())) {
+        Log("[secrets] process information initialization failed\n");
         return 1;
     }
 

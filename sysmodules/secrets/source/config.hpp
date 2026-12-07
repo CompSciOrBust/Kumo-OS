@@ -1,7 +1,9 @@
 #pragma once
 
 #include <kumo/cloud/credential_config.hpp>
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace secrets {
 
@@ -13,6 +15,7 @@ struct Resource {
     kumo::cloud::Cloud cloud;
     std::string secret, region, version;
     kumo::cloud::CredentialConfig credential;
+    std::vector<std::uint64_t> allowed_program_ids;
     std::shared_ptr<Identity> identity;
 };
 

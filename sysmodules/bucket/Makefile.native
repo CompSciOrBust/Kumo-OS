@@ -30,16 +30,16 @@ ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
 OPTIMIZATION := $(if $(filter release,$(VARIANT)),-O2,-Os)
 COMMON_FLAGS := $(ARCH) $(OPTIMIZATION) -g -fPIE -ffunction-sections -fdata-sections -D__SWITCH__ -D_GNU_SOURCE
 CXXFLAGS := $(if $(filter 1,$(BUCKET_TEST_HTTP)),-DBUCKET_TEST_HTTP,) $(COMMON_FLAGS) \
-    -Iinclude -I../cloud_metadata/include -I../cloud_metadata/sdk/include -I../common/include \
+    -Iinclude -I../secrets/include -I../secrets/sdk/include -I../cloud_metadata/include -I../cloud_metadata/sdk/include -I../common/include \
     -I$(DEVKITPRO)/libnx/include -I$(DEVKITPRO)/portlibs/switch/include \
     -isystem ../../vendor/rapidjson/include -DCURL_STATICLIB $(TLS_INCLUDES) $(TLS_FLAGS) \
     -Wall -Wextra -Werror -Wno-missing-field-initializers -std=gnu++23 -fno-rtti -fno-exceptions
 LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,now
 SOURCES := $(wildcard source/*.cpp)
 OBJECTS := $(patsubst source/%.cpp,$(BUILD)/%.o,$(SOURCES)) \
-    $(BUILD)/object_server.o $(BUILD)/object_workers.o $(BUILD)/cloud_client.o $(BUILD)/aws_signing.o
+    $(BUILD)/object_server.o $(BUILD)/object_workers.o $(BUILD)/cloud_client.o $(BUILD)/aws_signing.o $(BUILD)/secrets_client.o
 
-GOOGLE_AUTH := google_auth google_credentials google_signer google_token
+GOOGLE_AUTH := credential_secret google_auth google_credentials google_signer google_token
 OBJECTS += $(addprefix $(BUILD)/cloud-,$(addsuffix .o,$(GOOGLE_AUTH)))
 
 .PHONY: all clean
@@ -68,6 +68,10 @@ $(BUILD)/%.o: source/%.cpp $(TLS_BUILD)/mbedtls.stamp
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/cloud-%.o: ../common/cloud/%.cpp $(TLS_BUILD)/mbedtls.stamp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/secrets_client.o: ../secrets/sdk/source/client.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 

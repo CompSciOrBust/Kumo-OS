@@ -26,6 +26,7 @@
         "nifm:u",
         "ssl",
         "cld:meta",
+        "sec:get",
         "agw:ctl",
         "csrng",
         "time:u"

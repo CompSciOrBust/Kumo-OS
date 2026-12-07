@@ -66,13 +66,13 @@ bool ParsePublisher(const Value &value, const CredentialMap &credentials, Publis
         else
             return false;
         out.topic = topic;
-        return ResolveCredential(value, credentials, Cloud::Aws, out.credential);
+        return ResolveCredential(value, credentials, Cloud::Aws, out.credential, true);
     }
     if (provider != "gcp" || !ValidResource(topic, "topics/"))
         return false;
     out.provider = Provider::Gcp;
     out.topic = topic;
-    return ResolveCredential(value, credentials, Cloud::Gcp, out.credential);
+    return ResolveCredential(value, credentials, Cloud::Gcp, out.credential, true);
 }
 
 bool ParseSubscription(const Value &value, const CredentialMap &credentials, SubscriptionConfig &out) {
@@ -91,7 +91,7 @@ bool ParseSubscription(const Value &value, const CredentialMap &credentials, Sub
             return false;
         out.provider = aws ? Provider::Aws : Provider::Gcp;
         out.mode = DeliveryMode::Pull;
-        return ResolveCredential(value, credentials, aws ? Cloud::Aws : Cloud::Gcp, out.credential);
+        return ResolveCredential(value, credentials, aws ? Cloud::Aws : Cloud::Gcp, out.credential, true);
     }
     if (mode != "push" || !value.HasMember("push"))
         return false;
@@ -99,7 +99,7 @@ bool ParseSubscription(const Value &value, const CredentialMap &credentials, Sub
     const auto &push = value["push"];
     if (aws) {
         if (!HasFields(push, {"path"}) || !ParseSnsTopic(resource, host, region) ||
-            !ResolveCredential(value, credentials, Cloud::Aws, out.credential))
+            !ResolveCredential(value, credentials, Cloud::Aws, out.credential, true))
             return false;
         out.provider = Provider::AwsSns;
     } else {

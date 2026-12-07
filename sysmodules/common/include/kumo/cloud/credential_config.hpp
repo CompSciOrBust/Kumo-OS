@@ -51,14 +51,14 @@ inline bool ValidAlias(std::string_view alias) {
 }
 
 enum class Cloud { Aws, Gcp };
-enum class CredentialType { Ec2Instance, GceInstance, AwsCredentialsFile, GcpServiceAccountFile };
+enum class CredentialType { Ec2Instance, GceInstance, AwsCredentialsFile, GcpServiceAccountFile, AwsSecretRef, GcpSecretRef };
 
 struct CredentialConfig {
     CredentialType type = CredentialType::Ec2Instance;
-    std::string path, profile;
+    std::string path, profile, alias;
 
     bool operator==(const CredentialConfig &other) const {
-        return type == other.type && path == other.path && profile == other.profile;
+        return type == other.type && path == other.path && profile == other.profile && alias == other.alias;
     }
 };
 
@@ -95,6 +95,17 @@ inline bool ParseCredential(const Value &object, CredentialConfig &out) {
         if (!HasFields(object, {"type"}))
             return false;
         parsed.type = type == "ec2_instance" ? CredentialType::Ec2Instance : CredentialType::GceInstance;
+    } else if (type == "secret_ref") {
+        if (!HasFields(object, {"type", "alias"}, {"profile"}) || !ValidAlias(AsString(object["alias"])))
+            return false;
+        parsed.type = CredentialType::AwsSecretRef;
+        parsed.alias = AsString(object["alias"]);
+        if (object.HasMember("profile")) {
+            const auto profile = AsString(object["profile"]);
+            if (!ValidProfile(profile))
+                return false;
+            parsed.profile = profile;
+        }
     } else if (type == "gcp_service_account_file" || type == "aws_credentials_file") {
         const bool aws = type == "aws_credentials_file";
         if (!(aws ? HasFields(object, {"type", "path"}, {"profile"}) : HasFields(object, {"type", "path"})))
@@ -134,7 +145,7 @@ inline bool ParseCredentialMap(const Value &document, CredentialMap &out) {
 }
 
 inline bool ResolveCredential(const Value &resource, const CredentialMap &map, Cloud cloud,
-                              CredentialConfig &out) {
+                              CredentialConfig &out, bool allow_secret_ref = false) {
     if (!resource.HasMember("credential")) {
         out.type = cloud == Cloud::Aws ? CredentialType::Ec2Instance : CredentialType::GceInstance;
         return true;
@@ -147,6 +158,18 @@ inline bool ResolveCredential(const Value &resource, const CredentialMap &map, C
         out = found->second;
     } else if (!ParseCredential(selector, out)) {
         return false;
+    }
+    if (out.type == CredentialType::AwsSecretRef) {
+        if (!allow_secret_ref)
+            return false;
+        if (cloud == Cloud::Gcp) {
+            if (!out.profile.empty())
+                return false;
+            out.type = CredentialType::GcpSecretRef;
+        } else if (out.profile.empty()) {
+            out.profile = "default";
+        }
+        return true;
     }
     const bool aws =
         out.type == CredentialType::Ec2Instance || out.type == CredentialType::AwsCredentialsFile;

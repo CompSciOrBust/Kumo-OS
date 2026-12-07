@@ -3,7 +3,7 @@
 #include "provider_support.hpp"
 #include "push_auth.hpp"
 #include <cloud_metadata/client.hpp>
-#include <kumo/cloud/google_auth.hpp>
+#include <kumo/cloud/credential_secret.hpp>
 #include <kumo/cloud/google_signer.hpp>
 #include <cassert>
 #include <chrono>
@@ -51,6 +51,16 @@ Result messaging::InitializeMessagingCrypto() {
 bool kumo::cloud::SignJwt(std::string_view, std::string_view, std::string &signature) {
     signature = "fixture";
     return true;
+}
+
+bool kumo::cloud::LoadAwsSecretCredential(std::string_view, std::string_view, AwsCredentials &) {
+    return false;
+}
+
+bool kumo::cloud::LoadGoogleSecretCredential(std::string_view alias, ServiceAccount &out) {
+    constexpr std::string_view key = R"({"type":"service_account","private_key_id":"fixture",)"
+        R"("private_key":"-----BEGIN PRIVATE KEY-----\nfixture","client_email":"writer@example.invalid"})";
+    return alias == "writer" && ValidateGoogleServiceAccount(key, out);
 }
 
 namespace cloud_metadata::client {
@@ -143,6 +153,21 @@ int main() {
     assert(PublishGcp(config.publishers[0].identity.get(), config.publishers[0].topic, "hello", "").status ==
            Status::Unavailable);
     assert(exchanges == 3 && requests == 5 && metadata_calls == 0);
+    Config referenced;
+    constexpr auto secret_config = R"({
+        "version":1,
+        "publishers":{"secret-orders":{"provider":"gcp","topic":"projects/example/topics/orders",
+            "credential":{"type":"secret_ref","alias":"missing"}}}
+    })";
+    assert(ParseConfig(secret_config, referenced));
+    assert(!LoadCredentials(referenced, alias) && alias == "secret-orders");
+    referenced.publishers[0].credential.alias = "writer";
+    assert(LoadCredentials(referenced, alias) && alias.empty());
+    reject_exchange = false;
+    expected_authorization = "Authorization: Bearer writer-token";
+    assert(PublishGcp(referenced.publishers[0].identity.get(), referenced.publishers[0].topic, "hello", "").status ==
+           Status::Ok);
+    assert(exchanges == 4 && requests == 6 && metadata_calls == 0);
     std::filesystem::current_path(cwd);
     std::filesystem::remove_all(directory);
     std::cout << "Pub/Sub credential loading, token exchange, identity selection and settlement passed\n";

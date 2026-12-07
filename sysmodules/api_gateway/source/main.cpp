@@ -38,22 +38,6 @@ private:
     bool mounted_{};
 };
 
-bool ResolveAddress(const agw::Config& config, std::uint32_t& address) {
-    if (!config.http.primary && !config.https.primary) return true;
-    if (R_FAILED(nifmInitialize(NifmServiceType_User))) return false;
-    const auto deadline = armGetSystemTick() + armNsToTicks(30'000'000'000ULL);
-    bool available = false;
-    do {
-        if (R_SUCCEEDED(nifmGetCurrentIpAddress(&address)) && address != 0) {
-            available = true;
-            break;
-        }
-        svcSleepThread(250'000'000);
-    } while (armGetSystemTick() < deadline);
-    nifmExit();
-    return available;
-}
-
 bool InitializeTls(const agw::Config& config, agw::tls::Context& tls) {
     if (!config.https.enabled) return true;
     std::array<char, 128> certificate{};
@@ -114,11 +98,6 @@ int main() {
     csrngExit();
     if (R_FAILED(random)) return 1;
 
-    std::uint32_t primary_address{};
-    if (!ResolveAddress(config, primary_address)) {
-        Log("[api_gateway] could not obtain an IPv4 address from nifm\n");
-        return 1;
-    }
     auto bsd_config = *bsdGetDefaultInitConfig();
     bsd_config.tcp_tx_buf_size = 0x8000;
     bsd_config.tcp_rx_buf_size = 0x8000;
@@ -129,7 +108,7 @@ int main() {
         Log("[api_gateway] could not initialize bsd:u\n");
         return 1;
     }
-    const auto result = agw::net::Run(config, tls, primary_address, nonce);
+    const auto result = agw::net::Run(config, tls, nonce);
     bsdExit();
     return result;
 }

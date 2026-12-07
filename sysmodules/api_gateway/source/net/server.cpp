@@ -177,14 +177,31 @@ struct Listener {
     http::Listener endpoint;
     int fd{-1};
     tls::Context* tls{};
+    bool primary{};
 };
 
-bool Open(Listener& listener, const ListenerConfig& config, std::uint32_t primary, tls::Context* tls) {
+bool Open(Listener& listener, const ListenerConfig& config, tls::Context* tls) {
     if (!config.enabled) return true;
     listener.endpoint = {tls ? "https" : "http", config.host.view(), config.port};
-    listener.fd = BindListener(config.primary ? primary : htonl(INADDR_LOOPBACK), config.port);
     listener.tls = tls;
+    listener.primary = config.primary;
+    if (listener.primary) return true;
+    listener.fd = BindListener(htonl(INADDR_LOOPBACK), config.port);
     return listener.fd >= 0;
+}
+
+void RefreshPrimaryListeners(std::array<Listener, 2>& listeners, std::uint32_t previous,
+                             std::uint32_t address) {
+    for (auto& listener : listeners) {
+        if (!listener.primary) continue;
+        if (previous != address) {
+            Close(listener.fd);
+            listener.fd = -1;
+        }
+        if (address != 0 && listener.fd < 0) {
+            listener.fd = BindListener(address, listener.endpoint.port);
+        }
+    }
 }
 
 std::array<Worker, WorkerCount> workers;
@@ -228,10 +245,10 @@ void StopWorkers() {
 
 }
 
-int Run(const Config& config, tls::Context& tls, std::uint32_t primary, std::uint64_t nonce) {
+int Run(const Config& config, tls::Context& tls, std::uint64_t nonce) {
     std::array<Listener, 2> listeners{};
-    if (!Open(listeners[0], config.http, primary, nullptr) ||
-        !Open(listeners[1], config.https, primary, &tls)) {
+    if (!Open(listeners[0], config.http, nullptr) ||
+        !Open(listeners[1], config.https, &tls)) {
         for (const auto& listener : listeners) Close(listener.fd);
         Log("[api_gateway] listener bind failed\n");
         return 1;
@@ -256,9 +273,24 @@ int Run(const Config& config, tls::Context& tls, std::uint32_t primary, std::uin
     std::size_t next_worker = 0;
     std::size_t listener_offset = 0;
     bool serving = true;
+    const bool needs_primary = listeners[0].primary || listeners[1].primary;
+    bool nifm_initialized = false;
+    std::uint32_t primary_address{};
+    Tick next_address_check{};
     while (serving && !ipc::Failed() && !workers[0].Failed() && !workers[1].Failed()) {
         FlushDiagnostics();
-        UpdateNetworkClock(armGetSystemTick());
+        const auto now = armGetSystemTick();
+        UpdateNetworkClock(now);
+        if (needs_primary && now >= next_address_check) {
+            next_address_check = After(now, 1);
+            if (!nifm_initialized) {
+                nifm_initialized = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));
+            }
+            std::uint32_t address{};
+            if (nifm_initialized && R_FAILED(nifmGetCurrentIpAddress(&address))) address = 0;
+            RefreshPrimaryListeners(listeners, primary_address, address);
+            primary_address = address;
+        }
         std::array<pollfd, 2> fds{};
         for (std::size_t i = 0; i < fds.size(); ++i) fds[i] = {listeners[i].fd, POLLIN, 0};
         const auto result = Poll(fds, 10);
@@ -269,8 +301,14 @@ int Run(const Config& config, tls::Context& tls, std::uint32_t primary, std::uin
         for (std::size_t i = 0; i < listeners.size(); ++i) {
             const auto index = (listener_offset + i) % listeners.size();
             const auto ready = fds[index].revents;
+            auto& listener = listeners[index];
+            if (listener.primary && (ready & (POLLERR | POLLNVAL | POLLHUP))) {
+                Close(listener.fd);
+                listener.fd = -1;
+                continue;
+            }
             if ((ready & (POLLERR | POLLNVAL | POLLHUP)) ||
-                ((ready & POLLIN) && !AcceptReady(listeners[index], sequence, next_worker))) {
+                ((ready & POLLIN) && !AcceptReady(listener, sequence, next_worker))) {
                 serving = false;
                 break;
             }
@@ -278,6 +316,7 @@ int Run(const Config& config, tls::Context& tls, std::uint32_t primary, std::uin
         listener_offset = (listener_offset + 1) % listeners.size();
     }
 
+    if (nifm_initialized) nifmExit();
     dispatch::SetServing(false);
     for (const auto& listener : listeners) Close(listener.fd);
     StopWorkers();

@@ -54,7 +54,7 @@ bool ValidNesting(std::string_view json) {
 bool Listener(const Json& object, ListenerConfig& listener, Config* tls) {
     if (!object.IsObject()) return false;
     unsigned seen = 0;
-    listener.host.assign("127.0.0.1");
+    listener.host.assign("*");
     for (const auto& entry : object.GetObject()) {
         const auto key = String(entry.name);
         const auto& value = entry.value;
@@ -69,7 +69,9 @@ bool Listener(const Json& object, ListenerConfig& listener, Config* tls) {
             listener.primary = String(value) == "primary";
         } else if (key == "host") {
             bit = 4;
-            if (!value.IsString() || !http::valid_host(String(value)) || !listener.host.assign(String(value))) return false;
+            if (!value.IsString()) return false;
+            const auto host = String(value);
+            if ((host != "*" && !http::valid_host(host)) || !listener.host.assign(host)) return false;
         } else if (tls && (key == "certificate" || key == "private_key")) {
             bit = key == "certificate" ? 8 : 16;
             auto& target = bit == 8 ? tls->certificate : tls->private_key;

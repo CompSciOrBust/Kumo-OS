@@ -78,8 +78,17 @@ int main() {
     assert(!http::valid_media_type("application/"));
     http::Listener l{"https", "example.com", 443};
     assert(http::authority_matches("EXAMPLE.com", l));
-    assert(http::origin_matches("https://example.com", l));
-    assert(!http::origin_matches("http://example.com", l));
+    assert(http::origin_matches("https://example.com", "EXAMPLE.com", l));
+    assert(!http::origin_matches("http://example.com", "example.com", l));
+
+    const http::Listener wildcard{"https", "*", 8443};
+    assert(http::authority_matches("example.com:8443", wildcard));
+    assert(http::authority_matches("api.example.com:8443", wildcard));
+    assert(!http::authority_matches("*:8443", wildcard));
+    assert(!http::authority_matches("example.com", wildcard));
+    assert(http::origin_matches("https://example.com:8443", "EXAMPLE.com:8443", wildcard));
+    assert(!http::origin_matches("https://api.example.com:8443", "example.com:8443", wildcard));
+    assert(!http::origin_matches("https://example.com", "example.com:8443", wildcard));
     assert(!http::valid_host("127.00.0.1"));
     routing::Target t;
     assert(routing::parse_target("/api/v1/x?a=%20", t));

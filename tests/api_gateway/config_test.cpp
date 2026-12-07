@@ -6,6 +6,10 @@ int main() {
     agw::Config config;
     assert(agw::ParseConfig(R"({"version":1,"http":{"port":8080}})", config));
     assert(config.http.enabled && config.http.port == 8080 && !config.https.enabled);
+    assert(config.http.host.view() == "*");
+    assert(agw::ParseConfig(R"({"version":1,"http":{"port":8080,"host":"*"}})", config));
+    assert(config.http.host.view() == "*");
+    assert(!agw::ParseConfig(R"({"version":1,"http":{"port":8080,"host":"*.example.com"}})", config));
     assert(agw::ParseConfig(R"({"version":1,"https":{"port":443,"bind":"primary","host":"example.com","certificate":"cert.pem","private_key":"key.pem"}})", config));
     assert(config.https.enabled && config.https.primary && config.https.port == 443);
     assert(config.certificate.view() == "cert.pem");

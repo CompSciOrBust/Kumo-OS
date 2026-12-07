@@ -88,7 +88,7 @@ struct Listener {
 bool valid_host(std::string_view host);
 bool valid_media_type(std::string_view value);
 bool authority_matches(std::string_view authority, const Listener &listener);
-bool origin_matches(std::string_view origin, const Listener &listener);
+bool origin_matches(std::string_view origin, std::string_view request_authority, const Listener &listener);
 std::string_view reason_phrase(unsigned status);
 // Caller owns output and must retain it during partial writes. Returns zero on
 // invalid metadata or insufficient capacity. body bytes are sent separately.

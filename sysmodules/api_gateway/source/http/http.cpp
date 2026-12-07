@@ -431,7 +431,7 @@ bool valid_media_type(std::string_view value) {
 bool authority_matches(std::string_view a, const Listener &l) {
     auto colon = a.find(':');
     auto host = a.substr(0, colon);
-    if (!valid_host(host) || !valid_host(l.host) || !eq(host, l.host))
+    if (!valid_host(host) || (l.host != "*" && !eq(host, l.host)))
         return false;
     std::uint64_t port = eq(l.scheme, "https") ? 443 : 80;
     if (!eq(l.scheme, "http") && !eq(l.scheme, "https"))
@@ -440,11 +440,13 @@ bool authority_matches(std::string_view a, const Listener &l) {
         return false;
     return port == l.port;
 }
-bool origin_matches(std::string_view o, const Listener &l) {
+bool origin_matches(std::string_view o, std::string_view request_authority, const Listener &l) {
     auto sep = o.find("://");
     if (sep == o.npos || !eq(o.substr(0, sep), l.scheme))
         return false;
-    return authority_matches(o.substr(sep + 3), l);
+    const auto request_host = request_authority.substr(0, request_authority.find(':'));
+    return valid_host(request_host) &&
+           authority_matches(o.substr(sep + 3), {l.scheme, request_host, l.port});
 }
 std::string_view reason_phrase(unsigned s) {
     switch (s) {

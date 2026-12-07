@@ -285,13 +285,14 @@ void Connection::ReadRequest(Tick now, short ready, std::span<WebSocket> web_soc
 
 bool Connection::Preflight(Tick now) {
     const auto& request = parser_.request();
-    if (!http::authority_matches(request.header("Host"), listener_) ||
+    const auto authority = request.header("Host");
+    if (!http::authority_matches(authority, listener_) ||
         !routing::parse_target(request.target, target_)) {
         Error(now, 400, "invalid_request");
         return false;
     }
     const auto origins = request.header_count_named("Origin");
-    if (origins && (origins != 1 || !http::origin_matches(request.header("Origin"), listener_))) {
+    if (origins && (origins != 1 || !http::origin_matches(request.header("Origin"), authority, listener_))) {
         Error(now, 403, "origin_denied");
         return false;
     }

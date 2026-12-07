@@ -8,6 +8,6 @@
 namespace agw::net {
 
 // Runs the acceptor, connection workers, and gateway controller service.
-int Run(const Config& config, tls::Context& tls, std::uint32_t primary_address, std::uint64_t nonce);
+int Run(const Config& config, tls::Context& tls, std::uint64_t nonce);
 
 }

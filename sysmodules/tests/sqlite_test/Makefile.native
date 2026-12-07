@@ -12,9 +12,9 @@ BUILD := build/native/$(VARIANT)
 OUT := out/nintendo_nx_arm64_armv8a/$(VARIANT)
 TARGET := $(OUT)/sqlite_test
 
-SOURCES := source/sqlite_test_main.cpp
-OBJECTS := $(foreach src,$(SOURCES),$(BUILD)/$(subst ../../common/,common/,$(src)).o)
-INCLUDES := -I../../common/include -I../../.. -I$(DEVKITPRO)/libnx/include
+SOURCES := source/sqlite_test_main.cpp ../../sqlite/sdk/source/client.cpp
+OBJECTS := $(foreach src,$(SOURCES),$(BUILD)/$(subst ../../sqlite/,sqlite/,$(src)).o)
+INCLUDES := -I../../sqlite/include -I../../sqlite/sdk/include -I../../common/include -I../../.. -I$(DEVKITPRO)/libnx/include
 # Debug and audit use the smaller optimization level; project assertions are
 # active in all variants and do not depend on Atmosphere build defines.
 OPTIMIZATION := $(if $(filter release,$(VARIANT)),-O2,-Os)
@@ -42,7 +42,7 @@ $(TARGET).elf: $(OBJECTS)
 	$(CXX) $(LDFLAGS) $(OBJECTS) -L$(DEVKITPRO)/libnx/lib -lnx -o $@
 
 define compile_source
-$(BUILD)/$(subst ../../common/,common/,$(1)).o: $(1) Makefile.native
+$(BUILD)/$(subst ../../sqlite/,sqlite/,$(1)).o: $(1) Makefile.native
 	@mkdir -p $$(dir $$@)
 	$(if $(filter %.cpp,$(1)),$(CXX) $(CXXFLAGS),$(CC) $(CFLAGS)) -MMD -MP -c $$< -o $$@
 endef

@@ -1,4 +1,4 @@
-#include <switch.h>
+#include <sqlite/client.hpp>
 #include <cstdio>
 #include <cstring>
 
@@ -15,34 +15,36 @@ void __libnx_exit(int) { svcExitProcess(); }
 }
 namespace {
 constexpr int Ok = 0, Busy = 5, CantOpen = 14, Constraint = 19, Misuse = 21;
-struct OpenResult { s32 status; u32 reason; u32 fs_result; };
-struct QueryResult { s32 status; u32 bytes; u32 rows; u32 flags; };
+using sqlite::ColumnType;
+using sqlite::OpenReason;
+using sqlite::OpenResult;
+using sqlite::QueryResult;
+using namespace sqlite::client;
 int failures = 0;
 void Check(const char *name, bool ok) {
     if (!ok) ++failures;
     char text[200]; int n = std::snprintf(text, sizeof(text), "[sqlite_test] %s %s\n", ok ? "PASS" : "FAIL", name);
     svcOutputDebugString(text, n);
 }
-Result Connect(Service *s) { return smGetService(s, "sqlite"); }
-OpenResult Path(Service *s, u32 command, const char *path) {
-    OpenResult out{-1, 0, 0};
-    Result rc = serviceDispatchOut(s, command, out,
-        .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In},
-        .buffers = {{path, std::strlen(path)}});
-    if (R_FAILED(rc)) out.status = -1;
+OpenResult OpenExisting(Service *s, const char *path) {
+    OpenResult out{};
+    if (R_FAILED(sqlite::client::OpenExisting(*s, path, out))) out.status = -1;
+    return out;
+}
+OpenResult Create(Service *s, const char *path) {
+    OpenResult out{};
+    if (R_FAILED(sqlite::client::Create(*s, path, out))) out.status = -1;
     return out;
 }
 #ifndef HORIZON_SQLITE_CRASH_TEST
 int Memory(Service *s) {
-    s32 status = -1; Result rc = serviceDispatchOut(s, 4, status);
-    return R_SUCCEEDED(rc) ? status : -1;
+    s32 status = -1;
+    return R_SUCCEEDED(OpenMemory(*s, status)) ? status : -1;
 }
 #endif
 QueryResult Query(Service *s, const char *sql, unsigned char *data, size_t size) {
-    QueryResult out{-1, 0, 0, 0};
-    Result rc = serviceDispatchOut(s, 1, out,
-        .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In, SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
-        .buffers = {{sql, std::strlen(sql)}, {data, size}});
+    QueryResult out{};
+    const Result rc = Execute(*s, sql, std::as_writable_bytes(std::span{data, size}), out);
     if (R_FAILED(rc)) out.status = -1;
     if (out.status != Ok) {
         char text[256]; int n = std::snprintf(text, sizeof(text), "[sqlite_test] SQL status=%d cmif=0x%x: %s\n", out.status, rc, sql);
@@ -60,24 +62,42 @@ void CheckCreateRetry(FsFileSystem *sd) {
     constexpr char journal[FS_MAX_PATH] = "/create-retry.db-journal";
     constexpr Result NotFound = MAKERESULT(2, 1);
     Service service{};
-    if (R_FAILED(Connect(&service))) {
+    if (R_FAILED(Connect(service))) {
         Check("connect for create retry", false);
         return;
     }
     const Result armed = serviceDispatchIn(&service, 100, FailJournalOpen);
     Check("arm journal open failure", R_SUCCEEDED(armed));
     if (R_SUCCEEDED(armed)) {
-        Check("create fails during journal open", Path(&service, 3, path).status == CantOpen);
+        Check("create fails during journal open", Create(&service, path).status == CantOpen);
         FsDirEntryType type{};
         Check("failed create removes database", fsFsGetEntryType(sd, database, &type) == NotFound);
         Check("failed create removes journal", fsFsGetEntryType(sd, journal, &type) == NotFound);
-        Check("retry create on the same session", Path(&service, 3, path).status == Ok);
+        Check("retry create on the same session", Create(&service, path).status == Ok);
     }
     Close(&service);
 }
 #endif
 
 #ifndef HORIZON_SQLITE_CRASH_TEST
+bool ColumnEquals(RowView &row, ColumnType type, std::string_view payload) {
+    ColumnView column{};
+    return row.NextColumn(column) && column.type == type && column.payload.size() == payload.size() &&
+           (payload.empty() || std::memcmp(column.payload.data(), payload.data(), payload.size()) == 0);
+}
+
+void CheckMalformedOutput() {
+    constexpr unsigned char encoded[] = {1, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 'x'};
+    const auto bytes = std::as_bytes(std::span{encoded});
+    RowView row;
+    RowReader short_payload(bytes, {Ok, sizeof(encoded), 1, 0});
+    Check("decoder rejects a short column payload", short_payload.Next(row) == ReadResult::Malformed);
+    RowReader oversize(bytes, {Ok, sizeof(encoded) + 1, 1, 0});
+    Check("decoder rejects bytes_written beyond the buffer", oversize.Next(row) == ReadResult::Malformed);
+    RowReader wrong_count(bytes, {Ok, 0, 1, 0});
+    Check("decoder rejects an inconsistent row count", wrong_count.Next(row) == ReadResult::Malformed);
+}
+
 void CheckQueryOutput(Service *s) {
     constexpr u32 BlobSize = 96 * 1024;
     constexpr u32 HeaderSize = 3 * sizeof(u32);
@@ -86,12 +106,31 @@ void CheckQueryOutput(Service *s) {
     const auto full = Query(s, "SELECT zeroblob(98304)", output, sizeof(output));
     const u32 expected_header[] = {1, 4, BlobSize};
     Check("return a row larger than 64 KiB",
-          full.status == Ok && full.flags == 0 && full.rows == 1 && full.bytes == sizeof(output) &&
+          full.status == Ok && full.flags == 0 && full.row_count == 1 && full.bytes_written == sizeof(output) &&
               std::memcmp(output, expected_header, sizeof(expected_header)) == 0);
     const auto short_buffer = Query(s, "SELECT X'01' UNION ALL SELECT zeroblob(98304)", output, sizeof(output));
     Check("truncation preserves the complete row prefix",
-          short_buffer.status == Ok && short_buffer.flags == 1 && short_buffer.rows == 1 &&
-              short_buffer.bytes == HeaderSize + 1 && output[HeaderSize] == 1);
+          short_buffer.status == Ok && short_buffer.flags == 1 && short_buffer.row_count == 1 &&
+              short_buffer.bytes_written == HeaderSize + 1 && output[HeaderSize] == 1);
+
+    RowView row;
+    ColumnView extra{};
+    RowReader prefix(std::as_bytes(std::span{output}), short_buffer);
+    Check("decode the complete prefix of a truncated result",
+          short_buffer.Truncated() && prefix.Next(row) == ReadResult::Row && row.ColumnCount() == 1 &&
+          ColumnEquals(row, ColumnType::Blob, "\x01") && !row.NextColumn(extra) &&
+          prefix.Next(row) == ReadResult::End);
+
+    const auto mixed = Query(s, "SELECT 42, 1.5, 'hi', X'00FF', NULL, '', X''", output, sizeof(output));
+    RowReader rows(std::as_bytes(std::span{output}), mixed);
+    Check("decode all SQLite column types and distinguish empty values",
+          mixed.status == Ok && rows.Next(row) == ReadResult::Row && row.ColumnCount() == 7 &&
+          ColumnEquals(row, ColumnType::Integer, "42") && ColumnEquals(row, ColumnType::Float, "1.5") &&
+          ColumnEquals(row, ColumnType::Text, "hi") &&
+          ColumnEquals(row, ColumnType::Blob, std::string_view("\x00\xff", 2)) &&
+          ColumnEquals(row, ColumnType::Null, "") && ColumnEquals(row, ColumnType::Text, "") &&
+          ColumnEquals(row, ColumnType::Blob, "") && !row.NextColumn(extra) &&
+          rows.Next(row) == ReadResult::End);
 }
 
 bool EnforcesForeignKeys(Service *s) {
@@ -122,7 +161,7 @@ int main() {
     }
     fsFileClose(&control);
     Service service{};
-    if (R_FAILED(Connect(&service)) || Path(&service, 2, "sdmc:/crash.db").status != Ok) {
+    if (R_FAILED(Connect(service)) || OpenExisting(&service, "sdmc:/crash.db").status != Ok) {
         Check("open crash fixture", false);
         return 1;
     }
@@ -141,7 +180,7 @@ int main() {
     }
     auto q = Query(&service, "PRAGMA integrity_check", output, sizeof(output));
     constexpr unsigned char ok[] = {1, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 'o', 'k'};
-    Check("integrity_check", q.status == Ok && q.rows == 1 && q.bytes == sizeof(ok) &&
+    Check("integrity_check", q.status == Ok && q.row_count == 1 && q.bytes_written == sizeof(ok) &&
                                  std::memcmp(output, ok, sizeof(ok)) == 0);
     q = Query(&service,
         "SELECT count(*), sum(payload='old:' || hex(zeroblob(1500))), "
@@ -151,7 +190,7 @@ int main() {
     constexpr unsigned char new_rows[] = {3, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, '1', '2',
         1, 0, 0, 0, 1, 0, 0, 0, '0', 1, 0, 0, 0, 2, 0, 0, 0, '1', '2'};
     static_assert(sizeof(old_rows) == sizeof(new_rows));
-    Check("complete expected transaction state", q.status == Ok && q.rows == 1 && q.bytes == sizeof(old_rows) &&
+    Check("complete expected transaction state", q.status == Ok && q.row_count == 1 && q.bytes_written == sizeof(old_rows) &&
         std::memcmp(output, phase == 'd' ? new_rows : old_rows, sizeof(old_rows)) == 0);
     Close(&service);
     constexpr char journal[FS_MAX_PATH] = "/crash.db-journal";
@@ -170,39 +209,42 @@ int main() {
     Service a{}, b{}, c{}; unsigned char data[256]{};
     FsFileSystem sd{};
     if (R_FAILED(fsOpenSdCardFileSystem(&sd))) { Check("mount SD filesystem", false); return 1; }
-    if (R_FAILED(Connect(&a))) { Check("connect", false); return 1; }
+    if (R_FAILED(Connect(a))) { Check("connect", false); return 1; }
+    u32 version = 0;
+    Check("read SQLite version", R_SUCCEEDED(GetVersion(a, version)) && version >= 3000000);
     auto q = Query(&a, "SELECT 1", data, sizeof(data));
     Check("SQL requires explicit database", q.status == Misuse);
     Check("explicit memory open", Memory(&a) == Ok);
     CheckQueryOutput(&a);
+    CheckMalformedOutput();
     Check("memory enforces foreign keys", EnforcesForeignKeys(&a));
     Check("second selection rejected", Memory(&a) == Misuse);
     q = Query(&a, "CREATE TABLE t(v)", data, sizeof(data));
     Check("memory SQL", q.status == Ok);
     Close(&a);
-    Check("reconnect", R_SUCCEEDED(Connect(&a)));
+    Check("reconnect", R_SUCCEEDED(Connect(a)));
     Check("open fresh memory", Memory(&a) == Ok);
     q = Query(&a, "SELECT * FROM t", data, sizeof(data));
     Check("memory is private", q.status != Ok);
     Close(&a);
-    Check("connect persistent", R_SUCCEEDED(Connect(&a)));
-    auto r = Path(&a, 2, "sdmc:/sqlite-test-missing.db");
-    Check("open missing reports missing", r.status == CantOpen && r.reason == 3);
-    r = Path(&a, 3, "sdmc:/../invalid.db");
-    Check("invalid path rejected", r.status == CantOpen && r.reason == 1);
-    r = Path(&a, 3, "sdmc:/invalid.db.");
-    Check("trailing path dot rejected", r.status == CantOpen && r.reason == 1);
-    r = Path(&a, 3, "sdmc:/missing-dir/db.sqlite");
-    Check("create in missing directory fails", r.status == CantOpen && r.reason == 4 && r.fs_result != 0);
+    Check("connect persistent", R_SUCCEEDED(Connect(a)));
+    auto r = OpenExisting(&a, "sdmc:/sqlite-test-missing.db");
+    Check("open missing reports missing", r.status == CantOpen && r.reason == OpenReason::NotFound);
+    r = Create(&a, "sdmc:/../invalid.db");
+    Check("invalid path rejected", r.status == CantOpen && r.reason == OpenReason::InvalidPath);
+    r = Create(&a, "sdmc:/invalid.db.");
+    Check("trailing path dot rejected", r.status == CantOpen && r.reason == OpenReason::InvalidPath);
+    r = Create(&a, "sdmc:/missing-dir/db.sqlite");
+    Check("create in missing directory fails", r.status == CantOpen && r.reason == OpenReason::FilesystemError && r.fs_result != 0);
     constexpr char directory[FS_MAX_PATH] = "/sqlite-test-directory";
     const Result mkdir_rc = fsFsCreateDirectory(&sd, directory);
     Check("prepare test directory", R_SUCCEEDED(mkdir_rc) || mkdir_rc == MAKERESULT(2, 2));
     constexpr char path[] = "sdmc:/sqlite-test-directory/sqlite-integration-test.db";
-    r = Path(&a, 3, path);
+    r = Create(&a, path);
     bool first = r.status == Ok;
     if (!first) {
-        Check("existing database reported", r.status == CantOpen && r.reason == 2);
-        r = Path(&a, 2, path);
+        Check("existing database reported", r.status == CantOpen && r.reason == OpenReason::AlreadyExists);
+        r = OpenExisting(&a, path);
     }
     Check("create or reopen persistent database", r.status == Ok);
     Check("persistent database enforces foreign keys", EnforcesForeignKeys(&a));
@@ -212,24 +254,24 @@ int main() {
         q = Query(&a, "INSERT INTO persisted VALUES(42)", data, sizeof(data));
         Check("insert persistent row", q.status == Ok);
     }
-    Check("connect second session", R_SUCCEEDED(Connect(&b)));
+    Check("connect second session", R_SUCCEEDED(Connect(b)));
     constexpr char alias[FS_MAX_PATH] = "/SQLITE~1/SQLITE~1.DB";
     FsDirEntryType type_on_disk{};
     Check("filesystem accepts FAT aliases", R_SUCCEEDED(fsFsGetEntryType(&sd, alias, &type_on_disk)) &&
           type_on_disk == FsDirEntryType_File);
-    r = Path(&b, 2, "sdmc:/SQLITE~1/sqlite-integration-test.db");
-    Check("open rejects a parent directory alias", r.status == CantOpen && r.reason == 1);
-    r = Path(&b, 2, "sdmc:/sqlite-test-directory/SQLITE~1.DB");
-    Check("open rejects a database filename alias", r.status == CantOpen && r.reason == 1);
-    r = Path(&b, 2, "sdmc:/sqlite-test-directory/SQLITE-INTEGRATION-TEST.DB");
-    Check("open rejects a case variant", r.status == CantOpen && r.reason == 1);
-    r = Path(&b, 3, "sdmc:/SQLITE~1/alias-create.db");
-    Check("create rejects a parent directory alias", r.status == CantOpen && r.reason == 1);
+    r = OpenExisting(&b, "sdmc:/SQLITE~1/sqlite-integration-test.db");
+    Check("open rejects a parent directory alias", r.status == CantOpen && r.reason == OpenReason::InvalidPath);
+    r = OpenExisting(&b, "sdmc:/sqlite-test-directory/SQLITE~1.DB");
+    Check("open rejects a database filename alias", r.status == CantOpen && r.reason == OpenReason::InvalidPath);
+    r = OpenExisting(&b, "sdmc:/sqlite-test-directory/SQLITE-INTEGRATION-TEST.DB");
+    Check("open rejects a case variant", r.status == CantOpen && r.reason == OpenReason::InvalidPath);
+    r = Create(&b, "sdmc:/SQLITE~1/alias-create.db");
+    Check("create rejects a parent directory alias", r.status == CantOpen && r.reason == OpenReason::InvalidPath);
     constexpr char rejected_create[FS_MAX_PATH] = "/sqlite-test-directory/alias-create.db";
     Check("rejected create leaves no file", fsFsGetEntryType(&sd, rejected_create, &type_on_disk) == MAKERESULT(2, 1));
-    Check("second session opens the stored path after rejected aliases", Path(&b, 2, path).status == Ok);
-    Check("connect third session", R_SUCCEEDED(Connect(&c)));
-    Check("third session opens the same database", Path(&c, 2, path).status == Ok);
+    Check("second session opens the stored path after rejected aliases", OpenExisting(&b, path).status == Ok);
+    Check("connect third session", R_SUCCEEDED(Connect(c)));
+    Check("third session opens the same database", OpenExisting(&c, path).status == Ok);
     Check("reader begins transaction", Query(&b, "BEGIN", data, sizeof(data)).status == Ok);
     Check("reader acquires shared lock", Query(&b, "SELECT value FROM persisted", data, sizeof(data)).status == Ok);
     Check("writer acquires reserved lock", Query(&a, "BEGIN IMMEDIATE", data, sizeof(data)).status == Ok);
@@ -256,16 +298,16 @@ int main() {
               std::memcmp(data + 12, "42", 2) == 0);
     Check("end transaction after disconnect", Query(&c, "ROLLBACK", data, sizeof(data)).status == Ok);
     Close(&c);
-    Check("connect after close", R_SUCCEEDED(Connect(&a)));
-    r = Path(&a, 3, path);
-    Check("create existing does not overwrite", r.status == CantOpen && r.reason == 2);
-    r = Path(&a, 2, path);
+    Check("connect after close", R_SUCCEEDED(Connect(a)));
+    r = Create(&a, path);
+    Check("create existing does not overwrite", r.status == CantOpen && r.reason == OpenReason::AlreadyExists);
+    r = OpenExisting(&a, path);
     Check("reopen after close", r.status == Ok);
     std::memset(data, 0, sizeof(data));
     q = Query(&a, "SELECT value FROM persisted", data, sizeof(data));
     u32 cols=0, type=0, len=0;
     std::memcpy(&cols, data, 4); std::memcpy(&type, data + 4, 4); std::memcpy(&len, data + 8, 4);
-    Check("persisted row survives reopen", q.status == Ok && q.rows == 1 && cols == 1 && type == 1 && len == 2 && !std::memcmp(data + 12, "42", 2));
+    Check("persisted row survives reopen", q.status == Ok && q.row_count == 1 && cols == 1 && type == 1 && len == 2 && !std::memcmp(data + 12, "42", 2));
     Check("begin transaction after reopen", Query(&a, "BEGIN", data, sizeof(data)).status == Ok);
     Check("write after reopen", Query(&a, "UPDATE persisted SET value=99", data, sizeof(data)).status == Ok);
     constexpr char journal[FS_MAX_PATH] = "/sqlite-test-directory/sqlite-integration-test.db-journal";

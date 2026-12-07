@@ -1,5 +1,6 @@
 #include <kumo/ipc/dispatch.hpp>
 #include <kumo/ipc/object_server.hpp>
+#include <sqlite/protocol.hpp>
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -37,7 +38,7 @@ static constexpr Result AlreadyExists = MAKERESULT(2, 2);
 static constexpr Result NotEnoughFreeSpace = MAKERESULT(2, 30);
 static constexpr Result PermissionDenied = MAKERESULT(2, 6400);
 static constexpr Result InvalidPath = MAKERESULT(2, 6005);
-static constexpr size_t MaxDatabasePath = 220; // room for SQLite's journal suffix
+using sqlite::MaxDatabasePath;
 static constexpr size_t MaxSessions = 8;
 // Use the largest logical sector supported by our FatFs configuration. SQLite
 // uses this value for rollback-journal coverage and alignment.
@@ -408,17 +409,12 @@ int sqlite3_os_end() { return SQLITE_OK; }
 namespace {
 using namespace kumo::ipc;
 
-constexpr size_t MaxSql = 16 * 1024;
-constexpr u32 ResultsTruncated = 1;
-
-struct QueryResult {
-    static constexpr size_t WireBytes = 16;
-    s32 status;
-    u32 bytes_written;
-    u32 row_count;
-    u32 flags;
-};
-static_assert(sizeof(QueryResult) == 16);
+using sqlite::Command;
+using sqlite::MaxSql;
+using sqlite::OpenReason;
+using sqlite::OpenResult;
+using sqlite::QueryResult;
+using sqlite::ResultsTruncated;
 
 static int Authorize(void *, int action, const char *pragma, const char *, const char *, const char *) {
 #ifdef HORIZON_SQLITE_CRASH_TEST
@@ -428,14 +424,6 @@ static int Authorize(void *, int action, const char *pragma, const char *, const
 #endif
     return action == SQLITE_ATTACH || action == SQLITE_DETACH || action == SQLITE_PRAGMA ? SQLITE_DENY : SQLITE_OK;
 }
-
-struct OpenResult {
-    static constexpr size_t WireBytes = 12;
-    s32 status;       // SQLite result
-    u32 reason;       // 0 success/SQLite error, 1 invalid path, 2 exists, 3 missing, 4 filesystem error, 5 journal exists
-    u32 fs_result;    // Horizon filesystem result, when available
-};
-static_assert(sizeof(OpenResult) == 12);
 
 static void RemoveFailedCreate(FsFileSystem *fs, const FsPath &database, const FsPath &journal,
                                bool journal_created, OpenResult &out) {
@@ -447,7 +435,7 @@ static void RemoveFailedCreate(FsFileSystem *fs, const FsPath &database, const F
         if (R_SUCCEEDED(rc) || rc == NotFound) rc = commit_rc;
     }
     if (R_FAILED(rc)) {
-        out.reason = 4;
+        out.reason = OpenReason::FilesystemError;
         out.fs_result = rc;
     }
 }
@@ -528,19 +516,19 @@ Result Database::OpenPath(Database &self, const NoData &, OpenResult &out, Argum
     if (self.db_ || self.persistent_) { out.status = SQLITE_MISUSE; return 0; }
     const auto input = args.In(0);
     const size_t size = input.GetSize();
-    if (!size || size > MaxDatabasePath) { out.status = SQLITE_CANTOPEN; out.reason = 1; return 0; }
+    if (!size || size > MaxDatabasePath) { out.status = SQLITE_CANTOPEN; out.reason = OpenReason::InvalidPath; return 0; }
     char path[MaxDatabasePath + 1]{};
     std::memcpy(path, input.GetPointer(), size);
     Volume *volume; const char *relative;
     if (IsJournalName(path, size) || std::memchr(path, 0, size) || !Resolve(path, &volume, &relative)) {
-        out.status = SQLITE_CANTOPEN; out.reason = 1; return 0;
+        out.status = SQLITE_CANTOPEN; out.reason = OpenReason::InvalidPath; return 0;
     }
     Result rc = OpenVolume(volume);
-    if (R_FAILED(rc)) { out.status = SQLITE_CANTOPEN; out.reason = 4; out.fs_result = rc; return 0; }
+    if (R_FAILED(rc)) { out.status = SQLITE_CANTOPEN; out.reason = OpenReason::FilesystemError; out.fs_result = rc; return 0; }
     rc = ValidateStoredPath(&volume->fs, relative, !create);
     if (R_FAILED(rc)) {
         out.status = SQLITE_CANTOPEN;
-        out.reason = rc == InvalidPath ? 1 : rc == NotFound && !create ? 3 : 4;
+        out.reason = rc == InvalidPath ? OpenReason::InvalidPath : rc == NotFound && !create ? OpenReason::NotFound : OpenReason::FilesystemError;
         out.fs_result = rc;
         return 0;
     }
@@ -549,23 +537,23 @@ Result Database::OpenPath(Database &self, const NoData &, OpenResult &out, Argum
     if (create) {
         FsDirEntryType existing{};
         rc = fsFsGetEntryType(&volume->fs, fs_path.data, &existing);
-        if (R_SUCCEEDED(rc)) { out.status = SQLITE_CANTOPEN; out.reason = 2; return 0; }
-        if (rc != NotFound) { out.status = SQLITE_CANTOPEN; out.reason = 4; out.fs_result = rc; return 0; }
+        if (R_SUCCEEDED(rc)) { out.status = SQLITE_CANTOPEN; out.reason = OpenReason::AlreadyExists; return 0; }
+        if (rc != NotFound) { out.status = SQLITE_CANTOPEN; out.reason = OpenReason::FilesystemError; out.fs_result = rc; return 0; }
         // Never let an old rollback journal be replayed into a newly created file.
         std::snprintf(journal.data, sizeof(journal.data), "%s-journal", relative);
         FsDirEntryType type{};
         rc = fsFsGetEntryType(&volume->fs, journal.data, &type);
-        if (R_SUCCEEDED(rc)) { out.status = SQLITE_CANTOPEN; out.reason = 5; return 0; }
-        if (rc != NotFound) { out.status = SQLITE_CANTOPEN; out.reason = 4; out.fs_result = rc; return 0; }
+        if (R_SUCCEEDED(rc)) { out.status = SQLITE_CANTOPEN; out.reason = OpenReason::JournalExists; return 0; }
+        if (rc != NotFound) { out.status = SQLITE_CANTOPEN; out.reason = OpenReason::FilesystemError; out.fs_result = rc; return 0; }
         rc = fsFsCreateFile(&volume->fs, fs_path.data, 0, 0);
         if (R_FAILED(rc)) {
             out.status = rc == NotEnoughFreeSpace ? SQLITE_FULL : SQLITE_CANTOPEN;
-            out.reason = rc == AlreadyExists ? 2 : 4; out.fs_result = rc; return 0;
+            out.reason = rc == AlreadyExists ? OpenReason::AlreadyExists : OpenReason::FilesystemError; out.fs_result = rc; return 0;
         }
         rc = ValidateStoredPath(&volume->fs, relative, true);
         if (R_FAILED(rc)) {
             out.status = SQLITE_CANTOPEN;
-            out.reason = rc == InvalidPath ? 1 : 4;
+            out.reason = rc == InvalidPath ? OpenReason::InvalidPath : OpenReason::FilesystemError;
             out.fs_result = rc;
             RemoveFailedCreate(&volume->fs, fs_path, journal, false, out);
             return 0;
@@ -690,21 +678,21 @@ bool Database::Dispatch(ConcurrentRequest &request, ConcurrentReply &reply) {
             [](Database &, const NoData &, u32 &version, Arguments<0, 0> &) -> Result {
                 version = sqlite3_libversion_number();
                 return 0;
-            }>(0),
-        MakeCommand<Database, NoData, QueryResult, 1, 1, Execute>(1, mapped),
+            }>(static_cast<u32>(Command::GetVersion)),
+        MakeCommand<Database, NoData, QueryResult, 1, 1, Execute>(static_cast<u32>(Command::Execute), mapped),
         MakeCommand<Database, NoData, OpenResult, 1, 0,
             [](Database &self, const NoData &in, OpenResult &out, Arguments<1, 0> &args) -> Result {
                 return OpenPath(self, in, out, args, false);
-            }>(2, mapped),
+            }>(static_cast<u32>(Command::OpenExisting), mapped),
         MakeCommand<Database, NoData, OpenResult, 1, 0,
             [](Database &self, const NoData &in, OpenResult &out, Arguments<1, 0> &args) -> Result {
                 return OpenPath(self, in, out, args, true);
-            }>(3, mapped),
+            }>(static_cast<u32>(Command::Create), mapped),
         MakeCommand<Database, NoData, s32, 0, 0,
             [](Database &self, const NoData &, s32 &status, Arguments<0, 0> &) -> Result {
                 status = self.db_ || self.persistent_ ? SQLITE_MISUSE : self.Open();
                 return 0;
-            }>(4),
+            }>(static_cast<u32>(Command::OpenMemory)),
 #ifdef HORIZON_SQLITE_CRASH_TEST
         MakeCommand<Database, u32, NoData, 0, 0,
             [](Database &, u32 checkpoint, NoData &, auto &) -> Result {
@@ -721,7 +709,7 @@ bool Database::Dispatch(ConcurrentRequest &request, ConcurrentReply &reply) {
 int main() {
     sqlite3_hard_heap_limit64(12 * 1024 * 1024);
     static ObjectServer server({MaxSessions, MaxSessions, 16});
-    const Result rc = server.Register({"sqlite", MaxSessions, nullptr, [](void *) { return MakeObject<Database>(); }});
+    const Result rc = server.Register({sqlite::ServiceName, MaxSessions, nullptr, [](void *) { return MakeObject<Database>(); }});
     if (R_FAILED(rc)) diagAbortWithResult(rc);
     constexpr char ready[] = "[sqlite] serving sqlite\n";
     svcOutputDebugString(ready, sizeof(ready) - 1);

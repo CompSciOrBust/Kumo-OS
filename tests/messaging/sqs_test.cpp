@@ -22,7 +22,7 @@ unsigned metadata_calls = 0;
 bool metadata_valid = true;
 
 namespace cloud_metadata::client {
-Result Connect(Service &) {
+Result ConnectAuth(Service &) {
     return 0;
 }
 

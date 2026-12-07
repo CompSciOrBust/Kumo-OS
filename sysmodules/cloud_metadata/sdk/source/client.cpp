@@ -6,6 +6,10 @@ Result Connect(Service &s) {
     return smGetService(&s, "cld:meta");
 }
 
+Result ConnectAuth(Service &s) {
+    return smGetService(&s, AuthServiceName);
+}
+
 Result ConnectSettings(Service &s) {
     return smGetService(&s, SettingsServiceName);
 }

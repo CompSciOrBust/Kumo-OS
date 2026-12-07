@@ -145,7 +145,7 @@ Error Backend::GetCredentials(Credentials &credentials) {
     }
 
     Service service{};
-    if (R_FAILED(cloud_metadata::client::Connect(service)))
+    if (R_FAILED(cloud_metadata::client::ConnectAuth(service)))
         return Error::Unavailable;
     std::array<char, 16384> buffer{};
     cloud_metadata::Output output{};

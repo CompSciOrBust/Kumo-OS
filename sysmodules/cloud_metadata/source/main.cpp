@@ -59,10 +59,7 @@ class Root final : public ServiceObject {
         static constexpr CommandTable commands({
             MakeCommand<Root, NoData, Protocol, 0, 0,
                         [](Root &, const NoData &, Protocol &out, Arguments<0, 0> &) -> Result {
-                            out = {1, 1,
-                                   CapabilityInstanceFields | CapabilityGcpAccessToken |
-                                       CapabilityAwsCredentials,
-                                   0};
+                            out = {1, 1, CapabilityInstanceFields, 0};
                             return 0;
                         }>(0),
             MakeCommand<Root, FieldRequest, Output, 0, 1,
@@ -76,8 +73,32 @@ class Root final : public ServiceObject {
                             CopyOutput(value, 0, out, args.Out(0));
                             return 0;
                         }>(1, mapped),
-            MakeCommand<Root, TokenRequest, Output, 0, 1,
-                        [](Root &self, const TokenRequest &in, Output &out, Arguments<0, 1> &args) -> Result {
+            MakeCommand<Root, NoData, ProviderReply, 0, 0,
+                        [](Root &self, const NoData &, ProviderReply &out, Arguments<0, 0> &) -> Result {
+                            out = self.core_->GetProvider();
+                            return 0;
+                        }>(3),
+        });
+        return commands.Dispatch(this, r, reply);
+    }
+
+  private:
+    Core *core_;
+};
+
+class AuthRoot final : public ServiceObject {
+  public:
+    explicit AuthRoot(Core *core) : core_(core) {}
+
+    bool Dispatch(ConcurrentRequest &r, ConcurrentReply &reply) override {
+        static constexpr CommandTable commands({
+            MakeCommand<AuthRoot, NoData, Protocol, 0, 0,
+                        [](AuthRoot &, const NoData &, Protocol &out, Arguments<0, 0> &) -> Result {
+                            out = {1, 0, CapabilityGcpAccessToken | CapabilityAwsCredentials, 0};
+                            return 0;
+                        }>(0),
+            MakeCommand<AuthRoot, TokenRequest, Output, 0, 1,
+                        [](AuthRoot &self, const TokenRequest &in, Output &out, Arguments<0, 1> &args) -> Result {
                             if (in.flags || in.reserved)
                                 return Failure(Error::InvalidArgument);
                             std::string value;
@@ -88,8 +109,8 @@ class Root final : public ServiceObject {
                             CopyOutput(value, ttl, out, args.Out(0));
                             return 0;
                         }>(2, mapped),
-            MakeCommand<Root, TokenRequest, Output, 0, 1,
-                        [](Root &self, const TokenRequest &in, Output &out, Arguments<0, 1> &args) -> Result {
+            MakeCommand<AuthRoot, TokenRequest, Output, 0, 1,
+                        [](AuthRoot &self, const TokenRequest &in, Output &out, Arguments<0, 1> &args) -> Result {
                             if (in.flags || in.reserved)
                                 return Failure(Error::InvalidArgument);
                             std::string value;
@@ -100,11 +121,6 @@ class Root final : public ServiceObject {
                             CopyOutput(value, ttl, out, args.Out(0));
                             return 0;
                         }>(4, mapped),
-            MakeCommand<Root, NoData, ProviderReply, 0, 0,
-                        [](Root &self, const NoData &, ProviderReply &out, Arguments<0, 0> &) -> Result {
-                            out = self.core_->GetProvider();
-                            return 0;
-                        }>(3),
         });
         return commands.Dispatch(this, r, reply);
     }
@@ -174,16 +190,18 @@ int main() {
         svcOutputDebugString(m, sizeof(m) - 1);
         return 1;
     }
-    static ObjectServer server({48, 48, 64});
+    static ObjectServer server({80, 80, 64});
     if (R_FAILED(server.Register(
             {"cld:meta", 32, &core, [](void *p) { return MakeObject<Root>(static_cast<Core *>(p)); }})) ||
+        R_FAILED(server.Register(
+            {AuthServiceName, 32, &core, [](void *p) { return MakeObject<AuthRoot>(static_cast<Core *>(p)); }})) ||
         R_FAILED(server.Register(
             {SettingsServiceName, 16, &core, [](void *p) { return MakeObject<SettingsRoot>(static_cast<Core *>(p)); }}))) {
         constexpr char m[] = "[cloud_metadata] registration failed\n";
         svcOutputDebugString(m, sizeof(m) - 1);
         return 1;
     }
-    constexpr char msg[] = "[cloud_metadata] serving cld:meta and cld:set\n";
+    constexpr char msg[] = "[cloud_metadata] serving cld:meta, cld:auth and cld:set\n";
     svcOutputDebugString(msg, sizeof(msg) - 1);
     return R_FAILED(server.RunConcurrent({4})) ? 1 : 0;
 }

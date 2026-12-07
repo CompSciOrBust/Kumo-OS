@@ -12,7 +12,7 @@ static unsigned metadata_connections = 0;
 static bool metadata_available = true;
 
 namespace cloud_metadata::client {
-Result Connect(Service &) {
+Result ConnectAuth(Service &) {
     ++metadata_connections;
     return metadata_available ? 0 : 1;
 }

@@ -17,6 +17,7 @@
     },
     "service_host": [
         "cld:meta",
+        "cld:auth",
         "cld:set"
     ],
     "service_access": [

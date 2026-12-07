@@ -24,7 +24,7 @@ std::string sent, canonical_request;
 detail::HttpReply response{Status::Ok, 200, CURLE_OK, "", {}, {}};
 
 namespace cloud_metadata::client {
-Result Connect(Service &) {
+Result ConnectAuth(Service &) {
     return 1;
 }
 

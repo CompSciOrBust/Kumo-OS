@@ -66,8 +66,30 @@ int main() {
     }
 
     Protocol protocol{};
-    if (R_FAILED(client::GetProtocol(service, protocol)) || protocol.major != 1) {
+    if (R_FAILED(client::GetProtocol(service, protocol)) || protocol.major != 1 ||
+        protocol.capabilities != CapabilityInstanceFields) {
         log("[cloud_test] FAIL protocol\n");
+        ++failures;
+    }
+
+    Service auth{};
+    if (R_FAILED(client::ConnectAuth(auth))) {
+        log("[cloud_test] FAIL connect cld:auth\n");
+        serviceClose(&service);
+        return 1;
+    }
+    Protocol auth_protocol{};
+    if (R_FAILED(client::GetProtocol(auth, auth_protocol)) || auth_protocol.major != 1 ||
+        auth_protocol.capabilities != (CapabilityGcpAccessToken | CapabilityAwsCredentials)) {
+        log("[cloud_test] FAIL cld:auth protocol\n");
+        ++failures;
+    }
+    char unauthorized[64]{};
+    Output denied{};
+    if (R_SUCCEEDED(client::GetGcpAccessToken(service, unauthorized, sizeof(unauthorized), denied)) ||
+        R_SUCCEEDED(client::GetAwsCredentials(service, unauthorized, sizeof(unauthorized), denied)) ||
+        R_SUCCEEDED(client::GetField(auth, Field::InstanceId, unauthorized, sizeof(unauthorized), denied))) {
+        log("[cloud_test] FAIL metadata and credentials port separation\n");
         ++failures;
     }
 
@@ -113,19 +135,19 @@ int main() {
             ++failures;
         }
 
-        rc = client::GetAwsCredentials(service, buf, sizeof(buf), out);
+        rc = client::GetAwsCredentials(auth, buf, sizeof(buf), out);
         if (R_SUCCEEDED(rc)) {
             log("[cloud_test] FAIL gcp aws credentials\n");
             ++failures;
         }
 
-        rc = client::GetGcpAccessToken(service, buf, 1, out);
+        rc = client::GetGcpAccessToken(auth, buf, 1, out);
         if (R_FAILED(rc) || out.status != 1 || out.required_bytes != 10 || out.bytes_written) {
             log("[cloud_test] FAIL small\n");
             ++failures;
         }
 
-        rc = client::GetGcpAccessToken(service, buf, sizeof(buf), out);
+        rc = client::GetGcpAccessToken(auth, buf, sizeof(buf), out);
         if (R_FAILED(rc) || out.status || std::string_view(buf, out.bytes_written) != "test-token" ||
             out.extra < 1) {
             log("[cloud_test] FAIL token\n");
@@ -151,26 +173,26 @@ int main() {
             }
         }
 
-        rc = client::GetAwsCredentials(service, b, 1, out);
+        rc = client::GetAwsCredentials(auth, b, 1, out);
         if (R_FAILED(rc) || out.status != 1 || out.required_bytes <= 1 || out.bytes_written) {
             log("[cloud_test] FAIL aws credentials small buffer\n");
             ++failures;
         }
         char credentials[4096]{};
-        rc = client::GetAwsCredentials(service, credentials, sizeof(credentials), out);
+        rc = client::GetAwsCredentials(auth, credentials, sizeof(credentials), out);
         if (R_FAILED(rc) || out.status || !out.extra ||
             std::string_view(credentials, out.bytes_written).find("AKIDEXAMPLE") == std::string_view::npos) {
             log("[cloud_test] FAIL aws credentials\n");
             ++failures;
         }
 
-        rc = client::GetAwsCredentials(service, credentials, sizeof(credentials), out);
+        rc = client::GetAwsCredentials(auth, credentials, sizeof(credentials), out);
         if (R_FAILED(rc) || out.status || !out.extra) {
             log("[cloud_test] FAIL aws credentials cache\n");
             ++failures;
         }
 
-        rc = client::GetGcpAccessToken(service, b, sizeof(b), out);
+        rc = client::GetGcpAccessToken(auth, b, sizeof(b), out);
         if (R_SUCCEEDED(rc)) {
             log("[cloud_test] FAIL aws token\n");
             ++failures;
@@ -180,7 +202,7 @@ int main() {
         log("[cloud_test] PROVIDER OTHER\n");
         char b[32]{};
         Output out{};
-        rc = client::GetGcpAccessToken(service, b, sizeof(b), out);
+        rc = client::GetGcpAccessToken(auth, b, sizeof(b), out);
         if (R_SUCCEEDED(rc)) {
             log("[cloud_test] FAIL other token\n");
             ++failures;
@@ -234,6 +256,7 @@ int main() {
         serviceClose(&settings);
     }
 
+    serviceClose(&auth);
     serviceClose(&service);
     if (failures)
         log("[cloud_test] COMPLETE failures=1\n");

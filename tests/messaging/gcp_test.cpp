@@ -64,7 +64,7 @@ bool kumo::cloud::LoadGoogleSecretCredential(std::string_view alias, ServiceAcco
 }
 
 namespace cloud_metadata::client {
-Result Connect(Service &) {
+Result ConnectAuth(Service &) {
     ++metadata_calls;
     return 0;
 }

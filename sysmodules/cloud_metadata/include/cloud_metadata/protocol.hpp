@@ -6,6 +6,7 @@
 
 namespace cloud_metadata {
 inline constexpr unsigned ResultModule = 492;
+inline constexpr char AuthServiceName[] = "cld:auth";
 inline constexpr char SettingsServiceName[] = "cld:set";
 inline constexpr std::size_t MaxSettingKeyBytes = 128;
 inline constexpr std::size_t MaxSettingValueBytes = 1024;

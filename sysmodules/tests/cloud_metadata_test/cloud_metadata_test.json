@@ -18,6 +18,7 @@
     "service_host": [],
     "service_access": [
         "cld:meta",
+        "cld:auth",
         "cld:set"
     ],
     "kernel_capabilities": [

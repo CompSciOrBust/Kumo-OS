@@ -17,7 +17,7 @@ bool GetAwsCredentials(const RequestCredential *identity, kumo::cloud::AwsCreden
         return kumo::cloud::ValidAwsCredentials(credentials);
     }
     Service service{};
-    if (!HasService("cld:meta") || R_FAILED(cloud_metadata::client::Connect(service)))
+    if (!HasService(cloud_metadata::AuthServiceName) || R_FAILED(cloud_metadata::client::ConnectAuth(service)))
         return false;
     std::array<char, 16384> buffer{};
     cloud_metadata::Output output{};

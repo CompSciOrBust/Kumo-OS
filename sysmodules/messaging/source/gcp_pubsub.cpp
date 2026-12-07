@@ -68,7 +68,7 @@ bool GetAuthorization(const RequestCredential *identity, std::string &authorizat
         return true;
     }
     Service metadata{};
-    if (!HasService("cld:meta") || R_FAILED(cloud_metadata::client::Connect(metadata)))
+    if (!HasService(cloud_metadata::AuthServiceName) || R_FAILED(cloud_metadata::client::ConnectAuth(metadata)))
         return false;
     std::array<char, 8192> token{};
     cloud_metadata::Output reply{};

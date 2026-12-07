@@ -132,13 +132,13 @@ bool WallTime(u64 &wall) {
            wall >= 1577836800 && wall <= INT64_MAX;
 }
 
-bool ConnectMetadata(Service &service) {
+bool ConnectMetadataAuth(Service &service) {
     // Atmosphère's presence probe avoids a deferred get-service when metadata was omitted.
     constexpr u32 HasService = 65100;
-    const auto name = smEncodeName("cld:meta");
+    const auto name = smEncodeName(cloud_metadata::AuthServiceName);
     u8 present = 0;
     return R_SUCCEEDED(tipcDispatchInOut(smGetServiceSessionTipc(), HasService, name, present)) &&
-           present && R_SUCCEEDED(cloud_metadata::client::Connect(service));
+           present && R_SUCCEEDED(cloud_metadata::client::ConnectAuth(service));
 }
 
 bool GoogleToken(const Resource &resource, std::string &token) {
@@ -152,7 +152,7 @@ bool GoogleToken(const Resource &resource, std::string &token) {
     }
 
     Service service{};
-    if (!ConnectMetadata(service))
+    if (!ConnectMetadataAuth(service))
         return false;
     std::array<char, 8192> buffer{};
     cloud_metadata::Output out{};
@@ -172,7 +172,7 @@ bool GetAwsCredentials(const Resource &resource, AwsCredentials &out) {
     }
 
     Service service{};
-    if (!ConnectMetadata(service))
+    if (!ConnectMetadataAuth(service))
         return false;
     std::array<char, 16384> buffer{};
     cloud_metadata::Output output{};

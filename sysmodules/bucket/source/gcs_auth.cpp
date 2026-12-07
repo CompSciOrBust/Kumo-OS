@@ -31,7 +31,7 @@ bool TokenSource::Get(std::int64_t wall, std::uint64_t monotonic, std::string &t
         return true;
     }
     Service service{};
-    if (R_FAILED(cloud_metadata::client::Connect(service)))
+    if (R_FAILED(cloud_metadata::client::ConnectAuth(service)))
         return false;
     std::array<char, 8192> buffer{};
     cloud_metadata::Output result{};

@@ -7,6 +7,7 @@
 #include <curl/curl.h>
 
 #include <kumo/cloud/credential_file.hpp>
+#include <kumo/cloud/config_settings.hpp>
 #include <kumo/ipc/dispatch.hpp>
 #include <kumo/ipc/object_server.hpp>
 #include <messaging/protocol.hpp>
@@ -125,10 +126,10 @@ void Log(std::string_view message) {
     svcOutputDebugString(message.data(), message.size());
 }
 
-bool LoadConfig(Config &config, std::string &invalid_alias) {
+bool LoadConfig(Config &config, std::string &invalid_alias, kumo::cloud::ConfigSettings &settings) {
     std::string text;
     return kumo::cloud::ReadFile("system:/messaging/config.json", MaxConfigBytes, text) &&
-           ParseConfig(text, config, &invalid_alias) && LoadCredentials(config, invalid_alias);
+           ParseConfig(text, config, &invalid_alias, &settings) && LoadCredentials(config, invalid_alias);
 }
 
 } // namespace
@@ -150,12 +151,15 @@ int main() {
     }
 
     Runtime runtime;
+    auto settings = kumo::cloud::MakeConfigSettings();
     std::string invalid_alias;
-    const bool loaded = LoadConfig(runtime.config, invalid_alias);
+    const bool loaded = LoadConfig(runtime.config, invalid_alias, settings);
     fsdevUnmountDevice("system");
     fsExit();
     if (!loaded) {
-        if (invalid_alias.empty())
+        if (!settings.Error().empty())
+            Log("[messaging] " + settings.Error() + "\n");
+        else if (invalid_alias.empty())
             Log("[messaging] configuration unavailable or invalid\n");
         else
             Log("[messaging] configuration or credential invalid for " + invalid_alias + "\n");

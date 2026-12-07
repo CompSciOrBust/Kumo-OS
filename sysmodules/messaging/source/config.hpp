@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+namespace kumo::cloud { class ConfigSettings; }
+
 namespace messaging {
 
 inline constexpr std::size_t MaxConfigBytes = 64 * 1024;
@@ -53,6 +55,7 @@ struct Config {
 bool ValidAlias(std::string_view alias);
 
 // The output is replaced only after the entire configuration validates.
-bool ParseConfig(std::string_view json, Config &out, std::string *invalid_alias = nullptr);
+bool ParseConfig(std::string_view json, Config &out, std::string *invalid_alias = nullptr,
+                 kumo::cloud::ConfigSettings *settings = nullptr);
 
 } // namespace messaging

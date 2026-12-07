@@ -27,7 +27,8 @@
         "sfdnsres",
         "nifm:u",
         "sec:get",
-        "cld:auth"
+        "cld:auth",
+        "cld:set"
     ],
     "kernel_capabilities": [
         {

@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include <kumo/cloud/config_settings.hpp>
 #include <bucket/protocol.hpp>
 #include <cstring>
 
@@ -15,7 +16,7 @@ bool ValidS3Part(std::string_view value) {
 } // namespace
 
 bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&error,
-                 std::string *invalid_alias) {
+                 std::string *invalid_alias, kumo::cloud::ConfigSettings *settings) {
     using namespace kumo::cloud;
     error = "invalid configuration";
     if (invalid_alias)
@@ -24,7 +25,8 @@ bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&e
         return false;
     rapidjson::Document doc;
     doc.Parse<rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag>(json, size);
-    if (doc.HasParseError() || !HasFields(doc, {"version", "buckets"}, {"credentials"}) ||
+    if (doc.HasParseError() || (settings && !settings->Resolve(doc)) ||
+        !HasFields(doc, {"version", "buckets"}, {"credentials"}) ||
         !doc["version"].IsUint() || doc["version"].GetUint() != 1 || !doc["buckets"].IsObject() ||
         !doc["buckets"].MemberCount() || doc["buckets"].MemberCount() > 32)
         return false;

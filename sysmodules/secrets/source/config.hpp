@@ -5,6 +5,8 @@
 #include <memory>
 #include <vector>
 
+namespace kumo::cloud { class ConfigSettings; }
+
 namespace secrets {
 
 inline constexpr std::size_t MaxConfigBytes = 64 * 1024;
@@ -21,6 +23,7 @@ struct Resource {
 
 using Config = std::map<std::string, Resource, std::less<>>;
 
-bool ParseConfig(std::string_view text, Config &out, std::string &invalid_alias);
+bool ParseConfig(std::string_view text, Config &out, std::string &invalid_alias,
+                 kumo::cloud::ConfigSettings *settings = nullptr);
 
 } // namespace secrets

@@ -2,6 +2,7 @@
 
 #include <curl/curl.h>
 #include <kumo/cloud/credential_file.hpp>
+#include <kumo/cloud/config_settings.hpp>
 #include <kumo/ipc/dispatch.hpp>
 #include <kumo/ipc/object_server.hpp>
 #include <switch.h>
@@ -326,7 +327,7 @@ class Root final : public ServiceObject {
 
 void Log(std::string_view message) { svcOutputDebugString(message.data(), message.size()); }
 
-bool LoadConfig(Config &config, std::string &invalid_alias) {
+bool LoadConfig(Config &config, std::string &invalid_alias, kumo::cloud::ConfigSettings &settings) {
     if (R_FAILED(fsInitialize()))
         return false;
     FsFileSystem system{};
@@ -341,7 +342,7 @@ bool LoadConfig(Config &config, std::string &invalid_alias) {
     }
     std::string text;
     const bool loaded = kumo::cloud::ReadFile("system:/secrets/config.json", MaxConfigBytes, text) &&
-                        ParseConfig(text, config, invalid_alias) && LoadCredentials(config, invalid_alias);
+                        ParseConfig(text, config, invalid_alias, &settings) && LoadCredentials(config, invalid_alias);
     fsdevUnmountDevice("system");
     fsExit();
     return loaded;
@@ -354,9 +355,12 @@ int main() {
         return 1;
     }
     Runtime runtime;
+    auto settings = kumo::cloud::MakeConfigSettings();
     std::string invalid_alias;
-    if (!LoadConfig(runtime.config, invalid_alias)) {
-        if (invalid_alias.empty())
+    if (!LoadConfig(runtime.config, invalid_alias, settings)) {
+        if (!settings.Error().empty())
+            Log("[secrets] " + settings.Error() + "\n");
+        else if (invalid_alias.empty())
             Log("[secrets] configuration unavailable or invalid\n");
         else
             Log("[secrets] configuration or credential invalid for " + invalid_alias + "\n");

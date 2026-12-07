@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <curl/curl.h>
 #include <kumo/cloud/credential_secret.hpp>
+#include <kumo/cloud/config_settings.hpp>
 #include <kumo/cloud/google_auth.hpp>
 #include <mbedtls/platform_time.h>
 #include <mbedtls/threading.h>
@@ -119,11 +120,14 @@ int main() {
     using namespace kumo::cloud;
     std::string text;
     bucket::Runtime runtime;
+    auto settings = MakeConfigSettings();
     const char *error = nullptr;
     std::string invalid_alias;
     if (!ReadFile("system:/bucket/config.json", 65536, text) ||
-        !bucket::ParseConfig(text.data(), text.size(), runtime.config, error, &invalid_alias)) {
-        if (invalid_alias.empty())
+        !bucket::ParseConfig(text.data(), text.size(), runtime.config, error, &invalid_alias, &settings)) {
+        if (!settings.Error().empty())
+            Log(("[bucket] " + settings.Error() + "\n").c_str());
+        else if (invalid_alias.empty())
             Log("[bucket] configuration unavailable or invalid\n");
         else {
             char message[128];

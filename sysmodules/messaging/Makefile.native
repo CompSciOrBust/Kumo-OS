@@ -30,8 +30,8 @@ LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,
 SOURCES := $(wildcard source/*.cpp)
 OBJECTS := $(patsubst source/%.cpp,$(BUILD)/%.o,$(SOURCES)) \
     $(BUILD)/object_server.o $(BUILD)/object_workers.o $(BUILD)/cloud_client.o $(BUILD)/aws_signing.o $(BUILD)/secrets_client.o $(BUILD)/agw_client.o
-GOOGLE_AUTH := credential_secret google_auth google_credentials google_signer google_token
-OBJECTS += $(addprefix $(BUILD)/cloud-,$(addsuffix .o,$(GOOGLE_AUTH)))
+CLOUD_SOURCES := config_settings credential_secret google_auth google_credentials google_signer google_token
+OBJECTS += $(addprefix $(BUILD)/cloud-,$(addsuffix .o,$(CLOUD_SOURCES)))
 .PHONY: all clean
 all: $(TARGET).nso $(TARGET).npdm
 

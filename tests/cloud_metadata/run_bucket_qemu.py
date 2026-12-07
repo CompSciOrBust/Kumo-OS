@@ -37,7 +37,7 @@ def main():
         fixture.mkdir()
         config = {
             "version": 1,
-            "buckets": {"test": {"provider": "gcp", "bucket": "test-bucket"}},
+            "buckets": {"test": {"provider": "gcp", "bucket": {"setting": "UPLOADS_BUCKET"}}},
         }
         (fixture / "config.json").write_text(json.dumps(config))
         subprocess.run(

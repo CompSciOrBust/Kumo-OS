@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include <kumo/cloud/config_settings.hpp>
 
 #include <charconv>
 
@@ -129,13 +130,15 @@ bool ParseResource(const Value &value, const CredentialMap &credentials, Resourc
 }
 } // namespace
 
-bool ParseConfig(std::string_view text, Config &out, std::string &invalid_alias) {
+bool ParseConfig(std::string_view text, Config &out, std::string &invalid_alias,
+                 kumo::cloud::ConfigSettings *settings) {
     invalid_alias.clear();
     if (text.empty() || text.size() > MaxConfigBytes || text.contains('\0'))
         return false;
     rapidjson::Document doc;
     doc.Parse<rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag>(text.data(), text.size());
-    if (doc.HasParseError() || !HasFields(doc, {"version", "secrets"}, {"credentials"}) ||
+    if (doc.HasParseError() || (settings && !settings->Resolve(doc)) ||
+        !HasFields(doc, {"version", "secrets"}, {"credentials"}) ||
         !doc["version"].IsUint() || doc["version"].GetUint() != 1)
         return false;
 

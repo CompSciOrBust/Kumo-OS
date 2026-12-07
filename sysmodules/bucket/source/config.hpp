@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+namespace kumo::cloud { class ConfigSettings; }
+
 namespace bucket {
 struct BucketConfig {
     std::string name, provider_bucket, region;
@@ -19,5 +21,6 @@ struct Config {
 // Parses a complete bounded configuration. On failure, out is unchanged and
 // error contains a generic diagnostic without copying credential contents.
 bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&error,
-                 std::string *invalid_alias = nullptr);
+                 std::string *invalid_alias = nullptr,
+                 kumo::cloud::ConfigSettings *settings = nullptr);
 } // namespace bucket

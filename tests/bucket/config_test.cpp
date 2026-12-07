@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include <kumo/cloud/config_settings.hpp>
 #include <kumo/cloud/credential_file.hpp>
 #include <cassert>
 #include <string>
@@ -53,6 +54,40 @@ int main() {
         assert(!parse(invalid));
         assert(error && config.buckets.size() == 5);
     }
+
+    unsigned lookups = 0;
+    ConfigSettings settings([&](std::string_view key, std::string &out) {
+        ++lookups;
+        if (key == "PROVIDER")
+            out = "aws";
+        else if (key == "REGION")
+            out = "eu-west-2";
+        else if (key == "BUCKET")
+            out = "production-uploads";
+        else
+            return false;
+        return true;
+    });
+    const auto parse_settings = [&](std::string_view json) {
+        return bucket::ParseConfig(json.data(), json.size(), config, error, nullptr, &settings);
+    };
+    assert(parse_settings(R"({"version":1,"buckets":{
+        "setting":{"provider":{"setting":"PROVIDER"},"region":{"setting":"REGION"},"bucket":{"setting":"BUCKET"}},
+        "literal":{"provider":"aws","region":{"setting":"REGION"},"bucket":"literal-bucket"}
+    }})"));
+    assert(lookups == 3);
+    assert(config.buckets[0].name == "setting" && config.buckets[0].region == "eu-west-2" &&
+           config.buckets[0].provider_bucket == "production-uploads");
+    assert(config.buckets[1].provider_bucket == "literal-bucket");
+    assert(!parse_settings(R"({"version":1,"buckets":{"test":{"provider":"gcp","bucket":{"setting":"MISSING"}}}})"));
+    assert(settings.Error() == "setting MISSING unavailable at /buckets/test/bucket");
+    assert(!parse_settings(R"({"version":{"setting":"PROVIDER"},"buckets":{"test":{"provider":"gcp","bucket":"x"}}})"));
+    assert(!parse_settings(R"({"version":1,"buckets":{"test":{"provider":"gcp","bucket":{"setting":"../path"}}}})"));
+    assert(settings.Error() == "invalid setting name at /buckets/test/bucket");
+    assert(config.buckets.size() == 2);
+    const auto previous_lookups = lookups;
+    assert(parse_settings(R"({"version":1,"buckets":{"test":{"provider":"gcp","bucket":"literal-bucket"}}})"));
+    assert(lookups == previous_lookups);
 
     const std::string_view aws_file =
         "# two profiles\r\n[default]\r\naws_access_key_id=AKIADEFAULT\r\naws_secret_access_key = secret\r\n"

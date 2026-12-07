@@ -2,7 +2,7 @@ CXX ?= c++
 ROOT := ../..
 MODULE := $(ROOT)/sysmodules/secrets
 CPPFLAGS := -I$(MODULE)/include -I$(MODULE)/source -I$(ROOT)/sysmodules/common/include \
-    -isystem $(ROOT)/vendor/rapidjson/include
+    -I$(ROOT)/sysmodules/cloud_metadata/include -isystem $(ROOT)/vendor/rapidjson/include
 CXXFLAGS := -std=c++23 -Wall -Wextra -Werror
 BUILD ?= /tmp/horizon-secrets-tests
 

@@ -1,4 +1,5 @@
 #include "response.hpp"
+#include <kumo/cloud/config_settings.hpp>
 
 #include <cassert>
 
@@ -65,6 +66,29 @@ void CheckConfig() {
     assert(alias == "dup" && config.size() == 4);
 }
 
+void CheckSettings() {
+    Config config;
+    std::string alias;
+    kumo::cloud::ConfigSettings settings([](std::string_view key, std::string &out) {
+        if (key == "RESOURCE")
+            out = "projects/example/secrets/prod-key";
+        else if (key == "PROGRAM")
+            out = "0x01000000000010FD";
+        else
+            return false;
+        return true;
+    });
+    assert(ParseConfig(R"({"version":1,"secrets":{
+        "test":{"provider":"gcp","secret":{"setting":"RESOURCE"},"allowed_program_ids":[{"setting":"PROGRAM"}]}
+    }})", config, alias, &settings));
+    assert(config.at("test").secret == "projects/example/secrets/prod-key");
+    assert(config.at("test").allowed_program_ids == std::vector<std::uint64_t>{0x01000000000010FD});
+    assert(!ParseConfig(R"({"version":1,"secrets":{
+        "test":{"provider":"gcp","secret":"projects/example/secrets/key","allowed_program_ids":[{"setting":"MISSING"}]}
+    }})", config, alias, &settings));
+    assert(settings.Error() == "setting MISSING unavailable at /secrets/test/allowed_program_ids/0");
+}
+
 void CheckCredentialReferences() {
     using namespace kumo::cloud;
     rapidjson::Document doc;
@@ -127,6 +151,7 @@ void CheckResponses() {
 
 int main() {
     CheckConfig();
+    CheckSettings();
     CheckCredentialReferences();
     CheckResponses();
 }

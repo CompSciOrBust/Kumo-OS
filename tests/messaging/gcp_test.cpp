@@ -4,6 +4,7 @@
 #include "push_auth.hpp"
 #include <cloud_metadata/client.hpp>
 #include <kumo/cloud/credential_secret.hpp>
+#include <kumo/cloud/config_settings.hpp>
 #include <kumo/cloud/google_signer.hpp>
 #include <cassert>
 #include <chrono>
@@ -168,6 +169,22 @@ int main() {
     assert(PublishGcp(referenced.publishers[0].identity.get(), referenced.publishers[0].topic, "hello", "").status ==
            Status::Ok);
     assert(exchanges == 4 && requests == 6 && metadata_calls == 0);
+    kumo::cloud::ConfigSettings settings([](std::string_view key, std::string &out) {
+        if (key == "TOPIC")
+            out = "projects/example/topics/orders";
+        else if (key == "SELECTOR")
+            out = "writer";
+        else
+            return false;
+        return true;
+    });
+    assert(ParseConfig(R"({
+        "version":1,
+        "credentials":{"writer":{"type":"gcp_service_account_file","path":"system:/credentials/writer.json"}},
+        "publishers":{"orders":{"provider":"gcp","topic":{"setting":"TOPIC"},"credential":{"setting":"SELECTOR"}}}
+    })", referenced, &alias, &settings));
+    assert(referenced.publishers[0].topic == "projects/example/topics/orders");
+    assert(LoadCredentials(referenced, alias));
     std::filesystem::current_path(cwd);
     std::filesystem::remove_all(directory);
     std::cout << "Pub/Sub credential loading, token exchange, identity selection and settlement passed\n";

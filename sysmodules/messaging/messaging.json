@@ -26,6 +26,7 @@
         "nifm:u",
         "ssl",
         "cld:auth",
+        "cld:set",
         "sec:get",
         "agw:ctl",
         "csrng",

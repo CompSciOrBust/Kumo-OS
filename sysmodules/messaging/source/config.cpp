@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include <kumo/cloud/config_settings.hpp>
 
 #include <rapidjson/document.h>
 
@@ -214,7 +215,8 @@ bool ValidAlias(std::string_view alias) {
     return kumo::cloud::ValidAlias(alias);
 }
 
-bool ParseConfig(std::string_view json, Config &out, std::string *invalid_alias) {
+bool ParseConfig(std::string_view json, Config &out, std::string *invalid_alias,
+                 kumo::cloud::ConfigSettings *settings) {
     if (invalid_alias)
         invalid_alias->clear();
     if (json.empty() || json.size() > MaxConfigBytes || json.contains('\0'))
@@ -222,7 +224,7 @@ bool ParseConfig(std::string_view json, Config &out, std::string *invalid_alias)
 
     rapidjson::Document document;
     document.Parse<rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag>(json.data(), json.size());
-    if (document.HasParseError() ||
+    if (document.HasParseError() || (settings && !settings->Resolve(document)) ||
         !HasFields(document, {"version"}, {"push_enabled", "publishers", "subscriptions", "credentials"}) ||
         !document["version"].IsUint() || document["version"].GetUint() != 1)
         return false;

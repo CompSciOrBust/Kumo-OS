@@ -313,12 +313,14 @@ void Receiver::Run() {
                             : inbox->completion ? inbox->settlement : Settlement::Nack;
         const auto &adapter = GetAdapter(inbox->config->provider);
         const auto resource = std::string_view(inbox->config->subscription);
+        const auto *identity = inbox->config->identity.get();
         const auto receipt = std::string_view(inbox->delivery.ack_id);
         Delivery delivery;
         lock.unlock();
-        auto status = work == Work::Pull ? adapter.pull(resource, delivery) : adapter.settle(resource, receipt, action);
+        auto status = work == Work::Pull ? adapter.pull(identity, resource, delivery)
+                                         : adapter.settle(identity, resource, receipt, action);
         if (work == Work::Pull && status == Status::Ok)
-            status = adapter.settle(resource, delivery.ack_id, Settlement::Extend);
+            status = adapter.settle(identity, resource, delivery.ack_id, Settlement::Extend);
         lock.lock();
 
         inbox->running = false;

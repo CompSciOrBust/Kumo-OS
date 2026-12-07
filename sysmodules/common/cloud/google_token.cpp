@@ -1,8 +1,8 @@
-#include "gcs_token.hpp"
+#include <kumo/cloud/google_token.hpp>
 #include <rapidjson/document.h>
 #include <cstring>
 
-namespace bucket::gcs {
+namespace kumo::cloud {
 bool ParseAccessToken(const char *data, std::size_t size, AccessToken &out) {
     if (!data || !size || size > 16384 || std::memchr(data, 0, size))
         return false;
@@ -34,4 +34,4 @@ bool ParseAccessToken(const char *data, std::size_t size, AccessToken &out) {
     out = std::move(result);
     return true;
 }
-} // namespace bucket::gcs
+} // namespace kumo::cloud

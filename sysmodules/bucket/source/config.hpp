@@ -1,26 +1,23 @@
 #pragma once
 
-#include "s3_credentials.hpp"
+#include <kumo/cloud/credential_config.hpp>
 #include <cstddef>
 #include <string>
 #include <vector>
 
 namespace bucket {
-struct CredentialConfig {
-    std::string name, path, type;
-    s3::Credentials aws;
-};
-
 struct BucketConfig {
-    std::string name, provider_bucket, credential, provider, region;
+    std::string name, provider_bucket, region;
+    kumo::cloud::CredentialConfig credential;
+    std::size_t backend = 0;
 };
 
 struct Config {
-    std::vector<CredentialConfig> credentials;
     std::vector<BucketConfig> buckets;
 };
 
 // Parses a complete bounded configuration. On failure, out is unchanged and
 // error contains a generic diagnostic without copying credential contents.
-bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&error);
+bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&error,
+                 std::string *invalid_alias = nullptr);
 } // namespace bucket

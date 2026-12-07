@@ -21,9 +21,11 @@ struct Delivery {
 enum class Settlement { Ack, Nack, Extend };
 
 struct ProviderAdapter {
-    PublishResult (*publish)(std::string_view topic, std::string_view payload, std::string_view attributes);
-    Status (*pull)(std::string_view subscription, Delivery &out);
-    Status (*settle)(std::string_view subscription, std::string_view receipt, Settlement action);
+    PublishResult (*publish)(const RequestCredential *identity, std::string_view topic,
+                             std::string_view payload, std::string_view attributes);
+    Status (*pull)(const RequestCredential *identity, std::string_view subscription, Delivery &out);
+    Status (*settle)(const RequestCredential *identity, std::string_view subscription,
+                     std::string_view receipt, Settlement action);
 };
 
 const ProviderAdapter &GetAdapter(Provider provider);

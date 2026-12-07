@@ -57,7 +57,8 @@ class PublishOperation final : public ServiceObject {
     }
 
     void Run() {
-        auto result = GetAdapter(config_.provider).publish(config_.topic, payload_, attributes_);
+        auto result = GetAdapter(config_.provider)
+                          .publish(config_.identity.get(), config_.topic, payload_, attributes_);
         std::scoped_lock lock(mutex_);
         result_ = std::move(result);
         payload_.clear();

@@ -1,112 +1,72 @@
 #include "config.hpp"
+#include <kumo/cloud/credential_file.hpp>
 #include <cassert>
-#include <cstring>
 #include <string>
+#include <string_view>
 
 int main() {
-    const char *valid = R"({"version":1,)"
-                        R"("buckets":[{"name":"docs",)"
-                        R"("provider":"gcs",)"
-                        R"("bucket":"test-bucket",)"
-                        R"("credential":"main"}],)"
-                        R"("credentials":[{"name":"main",)"
-                        R"("type":"gcs_service_account_file",)"
-                        R"("path":"system:/bucket/key.json"}]})";
+    using namespace kumo::cloud;
     bucket::Config config;
     const char *error = nullptr;
-    assert(bucket::ParseConfig(valid, std::strlen(valid), config, error));
-    assert(config.buckets.size() == 1 && config.buckets[0].name == "docs" && !error);
-    auto check = [&](std::string s) {
-        assert(!bucket::ParseConfig(s.data(), s.size(), config, error));
-        assert(config.buckets[0].name == "docs");
+    const auto parse = [&](std::string_view json) {
+        return bucket::ParseConfig(json.data(), json.size(), config, error);
     };
+    assert(parse(R"({
+        "version": 1,
+        "credentials": {
+          "archive": {"type":"aws_credentials_file","path":"system:/credentials/aws","profile":"archive"}
+        },
+        "buckets": {
+          "documents": {"provider":"gcp","bucket":"docs","credential":{
+            "type":"gcp_service_account_file","path":"system:/credentials/storage.json"}},
+          "archive-uk": {"provider":"aws","bucket":"archive-uk","region":"eu-west-2","credential":"archive"},
+          "archive-us": {"provider":"aws","bucket":"archive-us","region":"us-east-1","credential":"archive"},
+          "default-google": {"provider":"gcp","bucket":"backup"},
+          "default-aws": {"provider":"aws","bucket":"backup","region":"us-east-1"}
+        }
+    })"));
+    assert(!error && config.buckets.size() == 5);
+    assert(config.buckets[0].credential.type == CredentialType::GcpServiceAccountFile);
+    assert(config.buckets[0].credential.path == "system:/credentials/storage.json");
+    assert(config.buckets[1].credential.type == CredentialType::AwsCredentialsFile);
+    assert(config.buckets[1].credential.profile == "archive");
+    assert(config.buckets[1].credential == config.buckets[2].credential);
+    assert(config.buckets[1].region != config.buckets[2].region);
+    assert(config.buckets[3].credential.type == CredentialType::GceInstance);
+    assert(config.buckets[4].credential.type == CredentialType::Ec2Instance);
 
-    const char *instance = R"({"version":1,)"
-                           R"("buckets":[{"name":"docs",)"
-                           R"("provider":"gcs",)"
-                           R"("bucket":"test-bucket",)"
-                           R"("credential":"main"}],)"
-                           R"("credentials":[{"name":"main",)"
-                           R"("type":"gce_instance"}]})";
-    assert(bucket::ParseConfig(instance, std::strlen(instance), config, error));
-    assert(config.credentials[0].type == "gce_instance" && config.credentials[0].path.empty());
+    for (
+        auto invalid : {
+            R"({"version":2,"buckets":{"a":{"provider":"gcp","bucket":"docs"}}})",
+            R"({"version":1,"buckets":[]})",
+            R"({"version":1,"buckets":{"a":{"provider":"gcs","bucket":"docs"}}})",
+            R"({"version":1,"buckets":{"a":{"provider":"aws","bucket":"docs"}}})",
+            R"({"version":1,"buckets":{"a":{"provider":"gcp","bucket":"docs","credential":"missing"}}})",
+            R"({"version":1,"buckets":{"a":{"provider":"gcp","bucket":"docs","credential":{"type":"ec2_instance"}}}})",
+            R"({"version":1,"buckets":{"a":{"provider":"gcp","bucket":"docs",)"
+            R"("credential":{"type":"gcp_service_account_file","path":"system:/credentials/../key"}}}})",
+            R"({"version":1,"buckets":{"a":{"provider":"gcp","bucket":"docs"},"a":{"provider":"gcp","bucket":"more"}}})",
+            R"({"version":1,"buckets":{"a":{"provider":"gcp","bucket":"docs","bucket":"other"}}})",
+            R"({"version":1,"credentials":{"a":{"type":"gce_instance"},"a":{"type":"gce_instance"}},)"
+            R"("buckets":{"a":{"provider":"gcp","bucket":"docs"}}})",
+        }) {
+        assert(!parse(invalid));
+        assert(error && config.buckets.size() == 5);
+    }
 
-    check(std::string(valid) + "x");
-    check(std::string(valid) + std::string("\0", 1));
-    std::string bad(valid);
-    auto p = bad.find("system:/bucket/key.json");
-    bad.replace(p, 23, "system:/bucket/../key");
-    check(bad);
-    bad = valid;
-    p = bad.find("\"version\":1");
-    bad.insert(p, "\"version\":1,");
-    check(bad);
-    bad = valid;
-    p = bad.find("\"credential\":\"main\"");
-    bad.replace(p, 19, "\"credential\":\"missing\"");
-    check(bad);
-
-    const std::string aws = R"({"version":1,)"
-                            R"("buckets":[{"name":"docs",)"
-                            R"("provider":"s3",)"
-                            R"("bucket":"test-bucket",)"
-                            R"("region":"eu-west-2",)"
-                            R"("credential":"main"}],)"
-                            R"("credentials":[{"name":"main",)"
-                            R"("type":"ec2_instance"}]})";
-    assert(bucket::ParseConfig(aws.data(), aws.size(), config, error));
-    assert(config.buckets[0].region == "eu-west-2");
-    bad = aws;
-    bad.replace(bad.find("ec2_instance"), 12, "gce_instance");
-    check(bad);
-    bad = aws;
-    bad.replace(bad.find("eu-west-2"), 9, "eu/evil");
-    check(bad);
-    bad = aws;
-    bad.erase(bad.find("\"region\""), 21);
-    check(bad);
-
-    const std::string access_key = R"({"version":1,)"
-                                   R"("buckets":[{"name":"docs",)"
-                                   R"("provider":"s3",)"
-                                   R"("bucket":"test-bucket",)"
-                                   R"("region":"eu-west-2",)"
-                                   R"("credential":"main"}],)"
-                                   R"("credentials":[{"name":"main",)"
-                                   R"("type":"aws_access_key",)"
-                                   R"("access_key_id":"AKIDEXAMPLE",)"
-                                   R"("secret_access_key":"test/secret+key="}]})";
-    assert(bucket::ParseConfig(access_key.data(), access_key.size(), config, error));
-    assert(config.credentials[0].aws.access_key_id == "AKIDEXAMPLE");
-    assert(config.credentials[0].aws.session_token.empty());
-
-    auto temporary = access_key;
-    temporary.insert(temporary.find("\"secret_access_key\""), "\"session_token\":\"session/token+=\",");
-    assert(bucket::ParseConfig(temporary.data(), temporary.size(), config, error));
-    assert(config.credentials[0].aws.session_token == "session/token+=");
-
-    auto replace = [&](const std::string &from, const std::string &to) {
-        auto value = access_key;
-        value.replace(value.find(from), from.size(), to);
-        check(value);
-    };
-    replace("AKIDEXAMPLE", "bad/key");
-    replace("AKIDEXAMPLE", "");
-    replace("test/secret+key=", "");
-    replace("test/secret+key=", "bad key");
-    replace("test/secret+key=", R"(bad\r\nkey)");
-    replace("test/secret+key=", R"(bad\u0000key)");
-    replace("test/secret+key=", std::string(129, 'a'));
-    replace("\"secret_access_key\"", "\"access_key_id\":\"OTHER\",\"secret_access_key\"");
-    replace("\"region\":\"eu-west-2\",", "");
-    replace("\"provider\":\"s3\"", "\"provider\":\"gcs\"");
-    bad = temporary;
-    bad.replace(bad.find("session/token+="), 15, "");
-    check(bad);
-    bad = temporary;
-    bad.replace(bad.find("session/token+="), 15, R"(bad\ntoken)");
-    check(bad);
-    bad = temporary;
-    bad.replace(bad.find("session/token+="), 15, std::string(8193, 'a'));
-    check(bad);
+    const std::string_view aws_file =
+        "# two profiles\r\n[default]\r\naws_access_key_id=AKIADEFAULT\r\naws_secret_access_key = secret\r\n"
+        "[archive]\r\naws_access_key_id = ASIAARCHIVE\r\naws_secret_access_key = archive-secret\r\n"
+        "aws_session_token = archive-token==\r\n";
+    AwsCredentials keys;
+    assert(ParseAwsCredentials(aws_file, "default", keys));
+    assert(keys.access_key_id == "AKIADEFAULT" && keys.session_token.empty());
+    assert(ParseAwsCredentials(aws_file, "archive", keys));
+    assert(keys.access_key_id == "ASIAARCHIVE" && keys.secret_access_key == "archive-secret" &&
+           keys.session_token == "archive-token==");
+    assert(!ParseAwsCredentials(aws_file, "missing", keys));
+    assert(!ParseAwsCredentials(std::string(aws_file) + "[archive]\n", "archive", keys));
+    assert(!ParseAwsCredentials(std::string(aws_file) + "aws_access_key_id=ASIAOTHER\n", "archive", keys));
+    assert(!ParseAwsCredentials(std::string(aws_file) + std::string(1, '\0'), "archive", keys));
+    assert(keys.access_key_id == "ASIAARCHIVE");
 }

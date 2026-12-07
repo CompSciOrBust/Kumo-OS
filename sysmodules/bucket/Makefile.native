@@ -39,6 +39,9 @@ SOURCES := $(wildcard source/*.cpp)
 OBJECTS := $(patsubst source/%.cpp,$(BUILD)/%.o,$(SOURCES)) \
     $(BUILD)/object_server.o $(BUILD)/object_workers.o $(BUILD)/cloud_client.o $(BUILD)/aws_signing.o
 
+GOOGLE_AUTH := google_auth google_credentials google_signer google_token
+OBJECTS += $(addprefix $(BUILD)/cloud-,$(addsuffix .o,$(GOOGLE_AUTH)))
+
 .PHONY: all clean
 all: $(TARGET).nso $(TARGET).npdm
 
@@ -61,6 +64,10 @@ $(TLS_BUILD)/mbedtls.stamp: $(wildcard include/*.h) Makefile.native
 	touch $@
 
 $(BUILD)/%.o: source/%.cpp $(TLS_BUILD)/mbedtls.stamp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cloud-%.o: ../common/cloud/%.cpp $(TLS_BUILD)/mbedtls.stamp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 

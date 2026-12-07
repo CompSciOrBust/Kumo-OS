@@ -1,9 +1,10 @@
 #include "config.hpp"
-#include "gcs_credentials.hpp"
-#include "gcs_signer.hpp"
 #include "server.hpp"
 #include "s3_backend.hpp"
+#include <algorithm>
 #include <curl/curl.h>
+#include <kumo/cloud/credential_file.hpp>
+#include <kumo/cloud/google_auth.hpp>
 #include <mbedtls/platform_time.h>
 #include <mbedtls/threading.h>
 #include <psa/crypto.h>
@@ -94,20 +95,6 @@ int WaitCondition(CondVar *c, Mutex *m) {
     return condvarWait(c, m);
 }
 
-bool ReadFile(const char *path, size_t max, std::string &out) {
-    FILE *file = std::fopen(path, "rb");
-    if (!file)
-        return false;
-    bool ok = std::fseek(file, 0, SEEK_END) == 0;
-    long size = ok ? std::ftell(file) : -1;
-    ok = size > 0 && static_cast<size_t>(size) <= max && std::fseek(file, 0, SEEK_SET) == 0;
-    if (ok) {
-        out.resize(size);
-        ok = std::fread(out.data(), 1, size, file) == static_cast<size_t>(size);
-    }
-    std::fclose(file);
-    return ok;
-}
 } // namespace
 
 int main() {
@@ -129,49 +116,67 @@ int main() {
         return 1;
     }
 
+    using namespace kumo::cloud;
     std::string text;
     bucket::Runtime runtime;
     const char *error = nullptr;
+    std::string invalid_alias;
     if (!ReadFile("system:/bucket/config.json", 65536, text) ||
-        !bucket::ParseConfig(text.data(), text.size(), runtime.config, error)) {
-        Log("[bucket] configuration unavailable or invalid\n");
+        !bucket::ParseConfig(text.data(), text.size(), runtime.config, error, &invalid_alias)) {
+        if (invalid_alias.empty())
+            Log("[bucket] configuration unavailable or invalid\n");
+        else {
+            char message[128];
+            std::snprintf(message, sizeof(message), "[bucket] configuration invalid for %s\n",
+                          invalid_alias.c_str());
+            Log(message);
+        }
         return 1;
     }
 
-    for (auto &c : runtime.config.credentials) {
-        auto credential = std::make_unique<bucket::RuntimeCredential>();
-        credential->name = c.name;
-        if (c.type == "ec2_instance" || c.type == "aws_access_key") {
-            std::string region;
-            for (const auto &b : runtime.config.buckets)
-                if (b.credential == c.name)
-                    region = b.region;
-
-            if (c.type == "aws_access_key")
-                credential->backend = std::make_unique<bucket::s3::Backend>(region, std::move(c.aws));
-            else
-                credential->backend = std::make_unique<bucket::s3::Backend>(region);
-        } else if (c.type == "gce_instance")
-            credential->backend = std::make_unique<bucket::gcs::Backend>();
-        else {
-            bucket::gcs::ServiceAccount account;
-            if (!ReadFile(c.path.c_str(), 32768, text) ||
-                !bucket::gcs::ParseServiceAccount(text.data(), text.size(), account)) {
-                Log("[bucket] credential unavailable or invalid\n");
-                return 1;
-            }
-            std::string validation;
-            if (!bucket::gcs::SignJwt(account.private_key, "validation", validation)) {
-                Log("[bucket] credential key validation failed\n");
-                return 1;
-            }
-            credential->backend = std::make_unique<bucket::gcs::Backend>(std::move(account));
+    const auto first = runtime.config.buckets.begin();
+    for (auto current = first; current != runtime.config.buckets.end(); ++current) {
+        auto &entry = *current;
+        const auto &source = entry.credential;
+        const auto prior = std::find_if(first, current, [&](const bucket::BucketConfig &other) {
+            return other.credential == source && other.region == entry.region;
+        });
+        if (prior != current) {
+            entry.backend = prior->backend;
+            continue;
         }
+
+        auto credential = std::make_unique<bucket::RuntimeCredential>();
+        switch (source.type) {
+        case CredentialType::Ec2Instance:
+            credential->backend = std::make_unique<bucket::s3::Backend>(entry.region);
+            break;
+        case CredentialType::AwsCredentialsFile: {
+            AwsCredentials keys;
+            if (LoadAwsCredentials(source.path, source.profile, keys))
+                credential->backend = std::make_unique<bucket::s3::Backend>(entry.region, std::move(keys));
+            break;
+        }
+        case CredentialType::GceInstance:
+            credential->backend = std::make_unique<bucket::gcs::Backend>();
+            break;
+        case CredentialType::GcpServiceAccountFile: {
+            ServiceAccount account;
+            if (LoadGoogleServiceAccount(source.path, account))
+                credential->backend = std::make_unique<bucket::gcs::Backend>(std::move(account));
+            break;
+        }
+        }
+        if (!credential->backend) {
+            char message[128];
+            std::snprintf(message, sizeof(message), "[bucket] credential unavailable or invalid for %s\n",
+                          entry.name.c_str());
+            Log(message);
+            return 1;
+        }
+        entry.backend = runtime.credentials.size();
         runtime.credentials.push_back(std::move(credential));
     }
-
-    for (volatile char &c : text)
-        c = 0;
 
     static kumo::ipc::ObjectServer server({32, 32, 64});
     const Result rc = server.Register({"bucket", 16, &runtime, [](void *p) {

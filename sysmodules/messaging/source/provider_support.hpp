@@ -5,6 +5,8 @@
 
 // Internal bounded transport and message-codec helpers shared by cloud adapters.
 namespace messaging::detail {
+inline constexpr std::size_t MaxResponseBytes = 64 * 1024;
+
 struct HttpReply {
     Status transport = Status::Unavailable;
     long status = 0;

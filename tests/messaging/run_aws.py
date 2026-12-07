@@ -11,6 +11,7 @@ import base64
 import concurrent.futures
 import hashlib
 import json
+import os
 import time
 import uuid
 
@@ -194,7 +195,6 @@ try:
     fixture.mkdir(exist_ok=True)
     config = {
         "version": 1,
-        "aws": {"type": "ec2_instance"},
         "publishers": {"jobs": {"provider": "aws", "topic": publish_resource}},
         "subscriptions": {"jobs": {"provider": "aws", "mode": "pull", "subscription": queue}},
     }
@@ -424,13 +424,23 @@ try:
         credentials = iam.create_access_key(UserName=name)["AccessKey"]
         state["access_key"] = credentials["AccessKeyId"]
         save()
-        config["aws"] = {
-            "type": "aws_access_key",
-            "access_key_id": credentials["AccessKeyId"],
-            "secret_access_key": credentials["SecretAccessKey"],
+        config["credentials"] = {
+            "test": {"type": "aws_credentials_file", "path": "system:/credentials/aws"}
         }
-        local_fixture = temp / "messaging"
-        local_fixture.mkdir(mode=0o700)
+        config["publishers"]["jobs"]["credential"] = "test"
+        config["subscriptions"]["jobs"]["credential"] = "test"
+        system = temp / "system"
+        local_fixture = system / "messaging"
+        local_fixture.mkdir(mode=0o700, parents=True)
+        keys = system / "credentials"
+        keys.mkdir(mode=0o700)
+        key_file = keys / "aws"
+        with open(key_file, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as key:
+            key.write(
+                "[default]\n"
+                f"aws_access_key_id = {credentials['AccessKeyId']}\n"
+                f"aws_secret_access_key = {credentials['SecretAccessKey']}\n"
+            )
         (local_fixture / "config.json").write_text(json.dumps(config))
         local_image = temp / "disk.img"
         shutil.copyfile(root / "build/os/aws-messaging-config-test/disk.img", local_image)
@@ -442,8 +452,8 @@ try:
                 "put",
                 str(local_image),
                 "SYSTEM",
-                str(local_fixture),
-                "/messaging",
+                str(system),
+                "/",
             ],
             check=True,
         )

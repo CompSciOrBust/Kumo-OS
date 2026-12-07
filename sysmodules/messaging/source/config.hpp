@@ -1,5 +1,7 @@
 #pragma once
 
+#include <kumo/cloud/credential_config.hpp>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -11,10 +13,7 @@ inline constexpr std::size_t MaxAliasBytes = 64;
 
 enum class Provider { Gcp, Aws, AwsSns };
 
-struct AwsConfig {
-    std::string type = "ec2_instance";
-    std::string access_key_id, secret_access_key, session_token;
-};
+struct RequestCredential;
 
 // Only regional HTTPS SQS queue URLs are accepted; custom endpoints are excluded.
 bool ParseSnsTopic(std::string_view arn, std::string &host, std::string &region);
@@ -25,6 +24,8 @@ struct PublisherConfig {
     std::string alias;
     Provider provider;
     std::string topic;
+    kumo::cloud::CredentialConfig credential;
+    std::shared_ptr<RequestCredential> identity;
 };
 
 struct PushConfig {
@@ -39,11 +40,12 @@ struct SubscriptionConfig {
     DeliveryMode mode;
     std::string subscription;
     PushConfig push;
+    kumo::cloud::CredentialConfig credential;
+    std::shared_ptr<RequestCredential> identity;
 };
 
 struct Config {
     bool push_enabled = false;
-    AwsConfig aws;
     std::vector<PublisherConfig> publishers;
     std::vector<SubscriptionConfig> subscriptions;
 };
@@ -51,6 +53,6 @@ struct Config {
 bool ValidAlias(std::string_view alias);
 
 // The output is replaced only after the entire configuration validates.
-bool ParseConfig(std::string_view json, Config &out);
+bool ParseConfig(std::string_view json, Config &out, std::string *invalid_alias = nullptr);
 
 } // namespace messaging

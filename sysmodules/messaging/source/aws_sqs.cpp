@@ -9,12 +9,13 @@ namespace messaging {
 using namespace detail;
 
 namespace {
-HttpReply RequestSqs(std::string_view queue, const char *action, const std::string &body, long timeout) {
+HttpReply RequestSqs(const RequestCredential *identity, std::string_view queue, const char *action,
+                     const std::string &body, long timeout) {
     std::string host, region;
     if (!ParseSqsQueue(queue, host, region))
         return {};
-    return RequestAws(host, region, "sqs", "application/x-amz-json-1.0", std::string("AmazonSQS.") + action,
-                      body, timeout);
+    return RequestAws(identity, host, region, "sqs", "application/x-amz-json-1.0",
+                      std::string("AmazonSQS.") + action, body, timeout);
 }
 
 Status SqsStatus(const HttpReply &reply) {
@@ -58,7 +59,8 @@ void QueueField(JsonWriter &writer, std::string_view queue) {
 }
 } // namespace
 
-PublishResult PublishSqs(std::string_view queue, std::string_view payload, std::string_view attributes) {
+PublishResult PublishSqs(const RequestCredential *identity, std::string_view queue, std::string_view payload,
+                         std::string_view attributes) {
     if (payload.size() > MaxPayloadBytes || !ValidAttributes(attributes) ||
         (payload.empty() && attributes.empty()))
         return {Status::InvalidArgument, {}};
@@ -73,7 +75,7 @@ PublishResult PublishSqs(std::string_view queue, std::string_view payload, std::
     // Leave room in the bounded receive response for the receipt and provider fields.
     if (buffer.GetSize() > 56 * 1024)
         return {Status::InvalidArgument, {}};
-    const auto reply = RequestSqs(queue, "SendMessage", {buffer.GetString(), buffer.GetSize()}, 15);
+    const auto reply = RequestSqs(identity, queue, "SendMessage", {buffer.GetString(), buffer.GetSize()}, 15);
     const auto status = SqsStatus(reply);
     if (status != Status::Ok)
         return {status, {}};
@@ -87,7 +89,7 @@ PublishResult PublishSqs(std::string_view queue, std::string_view payload, std::
     return {Status::Ok, std::string(id)};
 }
 
-Status PullSqs(std::string_view queue, Delivery &out) {
+Status PullSqs(const RequestCredential *identity, std::string_view queue, Delivery &out) {
     rapidjson::StringBuffer buffer;
     JsonWriter writer(buffer);
     writer.StartObject();
@@ -100,7 +102,8 @@ Status PullSqs(std::string_view queue, Delivery &out) {
     writer.Key("VisibilityTimeout");
     writer.Uint(15);
     writer.EndObject();
-    const auto reply = RequestSqs(queue, "ReceiveMessage", {buffer.GetString(), buffer.GetSize()}, 5);
+    const auto reply =
+        RequestSqs(identity, queue, "ReceiveMessage", {buffer.GetString(), buffer.GetSize()}, 5);
     if (const auto status = SqsStatus(reply); status != Status::Ok)
         return status;
     rapidjson::Document json;
@@ -132,7 +135,8 @@ Status PullSqs(std::string_view queue, Delivery &out) {
     return Status::Ok;
 }
 
-Status SettleSqs(std::string_view queue, std::string_view receipt, Settlement action) {
+Status SettleSqs(const RequestCredential *identity, std::string_view queue, std::string_view receipt,
+                 Settlement action) {
     if (receipt.empty() || receipt.size() > 4096 || receipt.contains('\0'))
         return Status::InvalidArgument;
     rapidjson::StringBuffer buffer;
@@ -146,7 +150,7 @@ Status SettleSqs(std::string_view queue, std::string_view receipt, Settlement ac
         writer.Uint(action == Settlement::Extend ? 15 : 0);
     }
     writer.EndObject();
-    return SqsStatus(RequestSqs(queue,
+    return SqsStatus(RequestSqs(identity, queue,
                                 action == Settlement::Ack ? "DeleteMessage" : "ChangeMessageVisibility",
                                 {buffer.GetString(), buffer.GetSize()}, 2));
 }

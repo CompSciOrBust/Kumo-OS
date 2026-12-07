@@ -1,10 +1,11 @@
 CXX ?= c++
 ROOT := ../..
-CPPFLAGS := -I$(ROOT)/sysmodules/bucket/include -I$(ROOT)/sysmodules/bucket/source \
+CPPFLAGS := -I$(ROOT)/sysmodules/bucket/include -I$(ROOT)/sysmodules/bucket/source -I$(ROOT)/sysmodules/common/include \
     -isystem $(ROOT)/vendor/rapidjson/include
 CXXFLAGS := -std=c++17 -Wall -Wextra -Werror
 BUILD ?= /tmp/horizon-bucket-tests
 SOURCE := $(ROOT)/sysmodules/bucket/source
+CLOUD := $(ROOT)/sysmodules/common/cloud
 
 .PHONY: all test clean
 all: $(BUILD)/protocol_test $(BUILD)/config_test $(BUILD)/gcs_request_test \
@@ -31,10 +32,11 @@ $(BUILD)/config_test: config_test.cpp $(SOURCE)/config.cpp $(SOURCE)/protocol.cp
 $(BUILD)/gcs_request_test: gcs_request_test.cpp $(SOURCE)/gcs_request.cpp | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ -o $@
 
-$(BUILD)/gcs_credentials_test: gcs_credentials_test.cpp $(SOURCE)/gcs_credentials.cpp $(SOURCE)/protocol.cpp | $(BUILD)
+$(BUILD)/gcs_credentials_test: gcs_credentials_test.cpp $(CLOUD)/google_credentials.cpp \
+    $(CLOUD)/google_auth.cpp $(CLOUD)/google_token.cpp | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ -o $@
 
-$(BUILD)/gcs_token_test: gcs_token_test.cpp $(SOURCE)/gcs_token.cpp | $(BUILD)
+$(BUILD)/gcs_token_test: gcs_token_test.cpp $(CLOUD)/google_token.cpp | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ -o $@
 
 ifeq ($(shell uname -s),Darwin)

@@ -1,6 +1,7 @@
 #include "aws_sns.hpp"
 #include "aws_sqs.hpp"
-#include "aws_request.hpp"
+#include "credentials.hpp"
+#include "provider_support.hpp"
 #include "sns_message.hpp"
 #include <cloud_metadata/client.hpp>
 #include <cloud_metadata/aws_signing.hpp>
@@ -10,6 +11,12 @@
 #include <cassert>
 #include <fstream>
 #include <iostream>
+
+// These transport fixtures exercise AWS requests only.
+bool messaging::GetConfiguredGoogleToken(GoogleToken &, std::string &) {
+    assert(false);
+    return false;
+}
 
 using namespace messaging;
 const std::string topic = "arn:aws:sns:us-east-1:123456789012:jobs";
@@ -121,15 +128,24 @@ int main(int argc, char **argv) {
     }
     Config config;
     assert(ParseConfig(
-        R"({"version":1,"push_enabled":true,"publishers":{"jobs":{"provider":"aws","topic":"arn:aws:sns:us-east-1:123456789012:jobs"}},"subscriptions":{"events":{"provider":"aws","mode":"push","subscription":"arn:aws:sns:us-east-1:123456789012:jobs","path":"/api/v1/messaging/events"}}})",
+        R"({"version":1,"push_enabled":true,"publishers":{"jobs":{"provider":"aws",)"
+        R"("topic":"arn:aws:sns:us-east-1:123456789012:jobs"}},)"
+        R"("subscriptions":{"events":{"provider":"aws","mode":"push",)"
+        R"("subscription":"arn:aws:sns:us-east-1:123456789012:jobs",)"
+        R"("push":{"path":"/api/v1/messaging/events"}}}})",
         config));
     assert(config.publishers[0].provider == Provider::AwsSns &&
            config.subscriptions[0].provider == Provider::AwsSns);
     assert(ParseConfig(
-        R"({"version":1,"subscriptions":{"one":{"provider":"aws","mode":"push","subscription":"arn:aws:sns:us-east-1:123456789012:jobs","path":"/api/v1/messaging/one"},"two":{"provider":"aws","mode":"push","subscription":"arn:aws:sns:us-east-1:123456789012:jobs","path":"/api/v1/messaging/two"}}})",
+        R"({"version":1,"subscriptions":{"one":{"provider":"aws","mode":"push",)"
+        R"("subscription":"arn:aws:sns:us-east-1:123456789012:jobs",)"
+        R"("push":{"path":"/api/v1/messaging/one"}},"two":{"provider":"aws","mode":"push",)"
+        R"("subscription":"arn:aws:sns:us-east-1:123456789012:jobs",)"
+        R"("push":{"path":"/api/v1/messaging/two"}}}})",
         config));
     auto invalid =
-        R"({"version":1,"subscriptions":{"events":{"provider":"aws","mode":"pull","subscription":"arn:aws:sns:us-east-1:123456789012:jobs"}}})";
+        R"({"version":1,"subscriptions":{"events":{"provider":"aws","mode":"pull",)"
+        R"("subscription":"arn:aws:sns:us-east-1:123456789012:jobs"}}})";
     assert(!ParseConfig(invalid, config));
     std::string host, region;
     for (const auto *arn :
@@ -138,10 +154,10 @@ int main(int argc, char **argv) {
         assert(!ParseSnsTopic(arn, host, region));
     assert(ParseSnsTopic("arn:aws-cn:sns:cn-north-1:123456789012:jobs", host, region));
     assert(host == "sns.cn-north-1.amazonaws.com.cn");
-    ConfigureAws({"aws_access_key", "AKIATEST", "secret", ""});
+    const RequestCredential identity{{"AKIATEST", "secret", ""}, {}};
     response.body =
         "<PublishResponse><PublishResult><MessageId>id-1</MessageId></PublishResult></PublishResponse>";
-    const auto result = PublishSns(topic, std::string("\0\xff", 2), R"({"event":"fixture"})");
+    const auto result = PublishSns(&identity, topic, std::string("\0\xff", 2), R"({"event":"fixture"})");
     assert(result.status == Status::Ok && result.message_id == "id-1");
     assert(sent.starts_with("Action=Publish&Message=%7B") && sent.ends_with("&Version=2010-03-31"));
     assert(sent.find("TopicArn=arn%3Aaws%3Asns%3Aus-east-1%3A123456789012%3Ajobs") != std::string::npos);
@@ -149,16 +165,16 @@ int main(int argc, char **argv) {
         "POST\n/\n\ncontent-type:application/x-www-form-urlencoded\nhost:sns.us-east-1.amazonaws.com\n"));
     response.body = "<ConfirmSubscriptionResponse><SubscriptionArn>" + topic +
                     ":uuid</SubscriptionArn></ConfirmSubscriptionResponse>";
-    assert(ConfirmSnsSubscription(topic, "a+b&token") == Status::Ok);
+    assert(ConfirmSnsSubscription(&identity, topic, "a+b&token") == Status::Ok);
     assert(sent.find("AuthenticateOnUnsubscribe=true&Token=a%2Bb%26token") != std::string::npos);
     response.body = "<SubscriptionArn>arn:aws:sns:us-east-1:123456789012:wrong:uuid</SubscriptionArn>";
-    assert(ConfirmSnsSubscription(topic, "token") == Status::OutcomeUnknown);
+    assert(ConfirmSnsSubscription(&identity, topic, "token") == Status::OutcomeUnknown);
     response.body = "<MessageId>one</MessageId><MessageId>two</MessageId>";
-    assert(PublishSns(topic, "payload", "").status == Status::OutcomeUnknown);
+    assert(PublishSns(&identity, topic, "payload", "").status == Status::OutcomeUnknown);
     response.status = 403;
-    assert(PublishSns(topic, "payload", "").status == Status::AccessDenied);
+    assert(PublishSns(&identity, topic, "payload", "").status == Status::AccessDenied);
     response.status = 500;
-    assert(PublishSns(topic, "payload", "").status == Status::OutcomeUnknown);
+    assert(PublishSns(&identity, topic, "payload", "").status == Status::OutcomeUnknown);
     std::cout << "SNS configuration, Query requests, signed canonical fields, RSA v1/v2, tampering and "
                  "certificate restrictions passed\n";
 }

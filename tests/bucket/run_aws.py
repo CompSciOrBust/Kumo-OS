@@ -160,16 +160,9 @@ try:
         json.dumps(
             {
                 "version": 1,
-                "buckets": [
-                    {
-                        "name": "test",
-                        "provider": "s3",
-                        "bucket": name,
-                        "region": region,
-                        "credential": "aws",
-                    }
-                ],
-                "credentials": [{"name": "aws", "type": "ec2_instance"}],
+                "buckets": {
+                    "test": {"provider": "aws", "bucket": name, "region": region},
+                },
             }
         )
     )

@@ -21,7 +21,7 @@ class Backend {
 
     Backend() = default;
 
-    explicit Backend(ServiceAccount account) : token_(std::move(account)) {}
+    explicit Backend(kumo::cloud::ServiceAccount account) : token_(std::move(account)) {}
 
     virtual Error List(std::string_view bucket, std::string_view prefix, std::string_view page_token,
                        std::uint32_t limit, std::vector<ObjectMetadata> &objects, std::string &next);

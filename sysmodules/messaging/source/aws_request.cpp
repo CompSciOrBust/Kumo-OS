@@ -1,6 +1,6 @@
 #include "aws_request.hpp"
 #include "platform.hpp"
-#include "../../bucket/source/s3_credentials.hpp"
+#include "credentials.hpp"
 #include <cloud_metadata/aws_signing.hpp>
 #include <cloud_metadata/client.hpp>
 #include <array>
@@ -11,12 +11,10 @@ namespace messaging {
 using namespace detail;
 
 namespace {
-AwsConfig aws_config;
-
-bool AwsCredentials(bucket::s3::Credentials &credentials) {
-    if (aws_config.type == "aws_access_key") {
-        credentials = {aws_config.access_key_id, aws_config.secret_access_key, aws_config.session_token};
-        return bucket::s3::ValidCredentials(credentials);
+bool GetAwsCredentials(const RequestCredential *identity, kumo::cloud::AwsCredentials &credentials) {
+    if (identity) {
+        credentials = identity->aws;
+        return kumo::cloud::ValidAwsCredentials(credentials);
     }
     Service service{};
     if (!HasService("cld:meta") || R_FAILED(cloud_metadata::client::Connect(service)))
@@ -38,16 +36,16 @@ bool AwsCredentials(bucket::s3::Credentials &credentials) {
         return false;
     credentials = {std::string(Field(doc, "AccessKeyId")), std::string(Field(doc, "SecretAccessKey")),
                    std::string(Field(doc, "Token"))};
-    return !credentials.session_token.empty() && bucket::s3::ValidCredentials(credentials);
+    return !credentials.session_token.empty() && kumo::cloud::ValidAwsCredentials(credentials);
 }
 
 } // namespace
 
-HttpReply RequestAws(std::string_view host, std::string_view region, std::string_view service,
-                     std::string_view content_type, std::string_view target, const std::string &body,
-                     long timeout) {
-    bucket::s3::Credentials credentials;
-    if (!AwsCredentials(credentials))
+HttpReply RequestAws(const RequestCredential *identity, std::string_view host, std::string_view region,
+                     std::string_view service, std::string_view content_type, std::string_view target,
+                     const std::string &body, long timeout) {
+    kumo::cloud::AwsCredentials credentials;
+    if (!GetAwsCredentials(identity, credentials))
         return {};
     u64 wall = 0;
     if (R_FAILED(timeGetCurrentTime(TimeType_NetworkSystemClock, &wall)) || wall < 1577836800 ||
@@ -113,7 +111,4 @@ HttpReply RequestAws(std::string_view host, std::string_view region, std::string
     return Perform("https://" + std::string(host) + "/", &body, headers.get(), timeout);
 }
 
-void ConfigureAws(const AwsConfig &config) {
-    aws_config = config;
-}
 } // namespace messaging

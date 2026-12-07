@@ -270,8 +270,8 @@ void PushAuth::Refresh() {
     }
 }
 
-Result InitializePushCrypto() {
-    // Both push verifiers start on the main thread before they launch workers.
+Result InitializeMessagingCrypto() {
+    // Called on the main thread before starting workers.
     static bool initialized = false;
     if (initialized)
         return 0;
@@ -284,7 +284,7 @@ Result InitializePushCrypto() {
 }
 
 Result PushAuth::Start() {
-    if (const auto result = InitializePushCrypto(); R_FAILED(result))
+    if (const auto result = InitializeMessagingCrypto(); R_FAILED(result))
         return result;
     const auto created = threadCreate(&thread_, [](void *context) {
         static_cast<PushAuth *>(context)->Refresh();

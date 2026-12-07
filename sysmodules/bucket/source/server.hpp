@@ -9,7 +9,6 @@
 
 namespace bucket {
 struct RuntimeCredential {
-    std::string name;
     std::unique_ptr<gcs::Backend> backend;
     std::mutex mutex;
 };

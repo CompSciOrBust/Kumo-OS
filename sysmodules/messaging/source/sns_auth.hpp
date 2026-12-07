@@ -9,7 +9,7 @@ class SnsAuth {
     ~SnsAuth();
     Result Start();
     Authentication Verify(const SnsMessage &message);
-    Status Confirm(const SnsMessage &message);
+    Status Confirm(const SnsMessage &message, const RequestCredential *identity);
 
   private:
     struct Certificate {
@@ -20,6 +20,7 @@ class SnsAuth {
 
     struct Confirmation {
         std::string topic, token;
+        const RequestCredential *identity;
         Status status = Status::Pending;
         u64 retry_at = 0, expires = 0;
         bool running = false;

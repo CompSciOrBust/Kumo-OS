@@ -18,3 +18,30 @@ template <class T> int tipcDispatchInOut(int, u32, T, u8 &present) {
 }
 
 inline void svcOutputDebugString(const char *, size_t) {}
+
+#include <mutex>
+using Mutex = std::mutex;
+
+struct CondVar {};
+
+struct Thread {};
+
+inline void mutexLock(Mutex *mutex) {
+    mutex->lock();
+}
+
+inline void mutexUnlock(Mutex *mutex) {
+    mutex->unlock();
+}
+
+inline bool mutexIsLockedByCurrentThread(Mutex *) {
+    return false;
+}
+
+inline u64 armGetSystemTick() {
+    return 100'000'000'000;
+}
+
+inline u64 armTicksToNs(u64 ticks) {
+    return ticks;
+}

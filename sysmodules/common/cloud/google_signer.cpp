@@ -1,10 +1,10 @@
-#include "gcs_signer.hpp"
-#include "gcs_credentials.hpp"
+#include <kumo/cloud/google_signer.hpp>
+#include <kumo/cloud/google_credentials.hpp>
 #include <mbedtls/pk.h>
 #include <psa/crypto.h>
 #include <array>
 
-namespace bucket::gcs {
+namespace kumo::cloud {
 bool SignJwt(std::string_view pem, std::string_view input, std::string &signature) {
     if (pem.empty() || pem.size() > 16384 || input.empty())
         return false;
@@ -30,4 +30,4 @@ bool SignJwt(std::string_view pem, std::string_view input, std::string &signatur
         c = 0;
     return ok;
 }
-} // namespace bucket::gcs
+} // namespace kumo::cloud

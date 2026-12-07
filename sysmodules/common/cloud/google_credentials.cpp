@@ -1,12 +1,11 @@
-#include "gcs_credentials.hpp"
-#include <bucket/protocol.hpp>
+#include <kumo/cloud/google_auth.hpp>
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 #include <cstring>
 #include <limits>
 
-namespace bucket::gcs {
+namespace kumo::cloud {
 
 namespace {
 bool Field(const rapidjson::Value &v, const char *name, std::string &out, size_t max) {
@@ -14,7 +13,8 @@ bool Field(const rapidjson::Value &v, const char *name, std::string &out, size_t
     if (member == v.MemberEnd() || !member->value.IsString())
         return false;
     const auto &s = member->value;
-    if (!s.GetStringLength() || s.GetStringLength() > max || !ValidUtf8(s.GetString(), s.GetStringLength()))
+    if (!s.GetStringLength() || s.GetStringLength() > max ||
+        std::memchr(s.GetString(), 0, s.GetStringLength()))
         return false;
     out.assign(s.GetString(), s.GetStringLength());
     return true;
@@ -65,9 +65,10 @@ std::string Base64Url(std::string_view bytes) {
     return out;
 }
 
-bool BuildJwtInput(const ServiceAccount &account, std::int64_t now, std::string &out) {
+bool BuildJwtInput(const ServiceAccount &account, std::int64_t now, std::string_view scope,
+                   std::string &out) {
     if (account.email.empty() || account.private_key_id.empty() || now <= 0 ||
-        now > std::numeric_limits<std::int64_t>::max() - 3600)
+        now > std::numeric_limits<std::int64_t>::max() - 3600 || scope.empty())
         return false;
     rapidjson::StringBuffer header, claims;
     rapidjson::Writer<rapidjson::StringBuffer> h(header), c(claims);
@@ -83,9 +84,9 @@ bool BuildJwtInput(const ServiceAccount &account, std::int64_t now, std::string 
     c.Key("iss");
     c.String(account.email.data(), account.email.size());
     c.Key("scope");
-    c.String("https://www.googleapis.com/auth/devstorage.read_write");
+    c.String(scope.data(), scope.size());
     c.Key("aud");
-    c.String("https://oauth2.googleapis.com/token");
+    c.String(GoogleTokenUrl);
     c.Key("iat");
     c.Int64(now);
     c.Key("exp");
@@ -95,4 +96,4 @@ bool BuildJwtInput(const ServiceAccount &account, std::int64_t now, std::string 
           Base64Url({claims.GetString(), claims.GetSize()});
     return true;
 }
-} // namespace bucket::gcs
+} // namespace kumo::cloud

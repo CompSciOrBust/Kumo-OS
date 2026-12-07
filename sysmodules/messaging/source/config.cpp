@@ -1,5 +1,4 @@
 #include "config.hpp"
-#include "../../bucket/source/s3_credentials.hpp"
 
 #include <rapidjson/document.h>
 
@@ -11,37 +10,9 @@
 namespace messaging {
 namespace {
 
-using rapidjson::Value;
+using namespace kumo::cloud;
 
 constexpr std::size_t MaxAliases = 64;
-
-std::string_view AsString(const Value &value) {
-    if (!value.IsString())
-        return {};
-    return {value.GetString(), value.GetStringLength()};
-}
-
-bool HasFields(const Value &object, std::initializer_list<std::string_view> required,
-               std::initializer_list<std::string_view> optional = {}) {
-    if (!object.IsObject() || object.MemberCount() < required.size() ||
-        object.MemberCount() > required.size() + optional.size())
-        return false;
-
-    std::set<std::string_view> seen;
-    for (const auto &member : object.GetObject()) {
-        const auto key = AsString(member.name);
-        if (std::ranges::find(required, key) == required.end() &&
-            std::ranges::find(optional, key) == optional.end())
-            return false;
-        if (!seen.insert(key).second)
-            return false;
-    }
-    return std::ranges::all_of(required, [&](auto key) { return seen.contains(key); });
-}
-
-bool AsciiLowerOrDigit(char ch) {
-    return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
-}
 
 bool ValidResource(std::string_view resource, std::string_view type) {
     if (!resource.starts_with("projects/"))
@@ -73,7 +44,7 @@ bool ValidPushPath(std::string_view path) {
     if (!path.starts_with(prefix) || path.size() > 127)
         return false;
     path.remove_prefix(prefix.size());
-    return ValidAlias(path);
+    return kumo::cloud::ValidAlias(path);
 }
 
 bool VisibleAscii(std::string_view value, std::size_t limit) {
@@ -81,8 +52,8 @@ bool VisibleAscii(std::string_view value, std::size_t limit) {
            std::ranges::all_of(value, [](char ch) { return ch >= '!' && ch <= '~'; });
 }
 
-bool ParsePublisher(const Value &value, PublisherConfig &out) {
-    if (!HasFields(value, {"provider", "topic"}))
+bool ParsePublisher(const Value &value, const CredentialMap &credentials, PublisherConfig &out) {
+    if (!HasFields(value, {"provider", "topic"}, {"credential"}))
         return false;
     auto topic = AsString(value["topic"]);
     const auto provider = AsString(value["provider"]);
@@ -95,67 +66,66 @@ bool ParsePublisher(const Value &value, PublisherConfig &out) {
         else
             return false;
         out.topic = topic;
-        return true;
+        return ResolveCredential(value, credentials, Cloud::Aws, out.credential);
     }
     if (provider != "gcp" || !ValidResource(topic, "topics/"))
         return false;
     out.provider = Provider::Gcp;
     out.topic = topic;
-    return true;
+    return ResolveCredential(value, credentials, Cloud::Gcp, out.credential);
 }
 
-bool ParseSubscription(const Value &value, SubscriptionConfig &out) {
-    if (!HasFields(value, {"provider", "mode", "subscription"},
-                   {"path", "audience", "service_account_email"}))
+bool ParseSubscription(const Value &value, const CredentialMap &credentials, SubscriptionConfig &out) {
+    if (!HasFields(value, {"provider", "mode", "subscription"}, {"push", "credential"}))
         return false;
 
     const auto resource = AsString(value["subscription"]);
     const auto provider = AsString(value["provider"]);
-    std::string host, region;
-    if (provider == "aws") {
-        if (AsString(value["mode"]) == "push") {
-            if (value.MemberCount() != 4 || !value.HasMember("path") ||
-                !ValidPushPath(AsString(value["path"])) || !ParseSnsTopic(resource, host, region))
-                return false;
-            out.provider = Provider::AwsSns;
-            out.mode = DeliveryMode::Push;
-            out.push.path = AsString(value["path"]);
-        } else {
-            if (value.MemberCount() != 3 || AsString(value["mode"]) != "pull" ||
-                !ParseSqsQueue(resource, host, region))
-                return false;
-            out.provider = Provider::Aws;
-            out.mode = DeliveryMode::Pull;
-        }
-        out.subscription = resource;
-        return true;
-    }
-    if (provider != "gcp" || !ValidResource(resource, "subscriptions/"))
-        return false;
-    out.provider = Provider::Gcp;
-    out.subscription = resource;
-
     const auto mode = AsString(value["mode"]);
-    if (mode == "pull") {
+    const bool aws = provider == "aws";
+    std::string host, region;
+    out.subscription = resource;
+    if (mode == "pull" && !value.HasMember("push")) {
+        if (!(aws ? ParseSqsQueue(resource, host, region)
+                  : provider == "gcp" && ValidResource(resource, "subscriptions/")))
+            return false;
+        out.provider = aws ? Provider::Aws : Provider::Gcp;
         out.mode = DeliveryMode::Pull;
-        return value.MemberCount() == 3;
+        return ResolveCredential(value, credentials, aws ? Cloud::Aws : Cloud::Gcp, out.credential);
     }
-    if (mode != "push" || value.MemberCount() != 6)
+    if (mode != "push" || !value.HasMember("push"))
         return false;
 
-    const auto path = AsString(value["path"]);
-    const auto audience = AsString(value["audience"]);
-    const auto email = AsString(value["service_account_email"]);
-    if (!ValidPushPath(path) || !VisibleAscii(audience, 512) ||
-        !VisibleAscii(email, 254) || email.find('@') == email.npos)
+    const auto &push = value["push"];
+    if (aws) {
+        if (!HasFields(push, {"path"}) || !ParseSnsTopic(resource, host, region) ||
+            !ResolveCredential(value, credentials, Cloud::Aws, out.credential))
+            return false;
+        out.provider = Provider::AwsSns;
+    } else {
+        if (provider != "gcp" || value.HasMember("credential") ||
+            !ValidResource(resource, "subscriptions/") ||
+            !HasFields(push, {"path", "audience", "service_account_email"}))
+            return false;
+        const auto audience = AsString(push["audience"]);
+        const auto email = AsString(push["service_account_email"]);
+        if (!VisibleAscii(audience, 512) || !VisibleAscii(email, 254) || email.find('@') == email.npos)
+            return false;
+        out.provider = Provider::Gcp;
+        out.push.audience = audience;
+        out.push.service_account_email = email;
+    }
+    const auto path = AsString(push["path"]);
+    if (!ValidPushPath(path))
         return false;
     out.mode = DeliveryMode::Push;
-    out.push = {std::string(path), std::string(audience), std::string(email)};
+    out.push.path = path;
     return true;
 }
 
 template <typename Entry>
-bool ParseAliases(const Value &value, std::vector<Entry> &entries, bool (*parse)(const Value &, Entry &)) {
+bool ParseAliases(const Value &value, const CredentialMap &credentials, std::vector<Entry> &entries,
+                  bool (*parse)(const Value &, const CredentialMap &, Entry &), std::string *invalid_alias) {
     if (!value.IsObject() || value.MemberCount() > MaxAliases)
         return false;
 
@@ -163,11 +133,14 @@ bool ParseAliases(const Value &value, std::vector<Entry> &entries, bool (*parse)
     entries.reserve(value.MemberCount());
     for (const auto &member : value.GetObject()) {
         const auto alias = AsString(member.name);
-        if (!ValidAlias(alias) || !aliases.insert(alias).second)
+        if (!kumo::cloud::ValidAlias(alias) || !aliases.insert(alias).second)
             return false;
         Entry entry{};
-        if (!parse(member.value, entry))
+        if (!parse(member.value, credentials, entry)) {
+            if (invalid_alias)
+                *invalid_alias = alias;
             return false;
+        }
         entry.alias = alias;
         entries.push_back(std::move(entry));
     }
@@ -238,57 +211,37 @@ bool ParseSqsQueue(std::string_view url, std::string &host, std::string &region)
 }
 
 bool ValidAlias(std::string_view alias) {
-    return !alias.empty() && alias.size() <= MaxAliasBytes && AsciiLowerOrDigit(alias.front()) &&
-           std::ranges::all_of(alias, [](char ch) { return AsciiLowerOrDigit(ch) || ch == '-' || ch == '_'; });
+    return kumo::cloud::ValidAlias(alias);
 }
 
-bool ParseConfig(std::string_view json, Config &out) {
+bool ParseConfig(std::string_view json, Config &out, std::string *invalid_alias) {
+    if (invalid_alias)
+        invalid_alias->clear();
     if (json.empty() || json.size() > MaxConfigBytes || json.contains('\0'))
         return false;
 
     rapidjson::Document document;
     document.Parse<rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag>(json.data(), json.size());
     if (document.HasParseError() ||
-        !HasFields(document, {"version"}, {"push_enabled", "publishers", "subscriptions", "aws"}) ||
+        !HasFields(document, {"version"}, {"push_enabled", "publishers", "subscriptions", "credentials"}) ||
         !document["version"].IsUint() || document["version"].GetUint() != 1)
         return false;
 
     Config parsed;
-    if (document.HasMember("aws")) {
-        const auto &aws = document["aws"];
-        if (!aws.IsObject() || !aws.HasMember("type"))
-            return false;
-        const auto type = AsString(aws["type"]);
-        if (type == "ec2_instance") {
-            if (!HasFields(aws, {"type"}))
-                return false;
-        } else if (type == "aws_access_key") {
-            if (!HasFields(aws, {"type", "access_key_id", "secret_access_key"}, {"session_token"}))
-                return false;
-            parsed.aws.type = type;
-            parsed.aws.access_key_id = AsString(aws["access_key_id"]);
-            parsed.aws.secret_access_key = AsString(aws["secret_access_key"]);
-            if (aws.HasMember("session_token")) {
-                parsed.aws.session_token = AsString(aws["session_token"]);
-                if (parsed.aws.session_token.empty())
-                    return false;
-            }
-            if (!bucket::s3::ValidCredentials(
-                    {parsed.aws.access_key_id, parsed.aws.secret_access_key, parsed.aws.session_token}))
-                return false;
-        } else
-            return false;
-    }
+    CredentialMap credentials;
+    if (!ParseCredentialMap(document, credentials))
+        return false;
     if (document.HasMember("push_enabled")) {
         if (!document["push_enabled"].IsBool())
             return false;
         parsed.push_enabled = document["push_enabled"].GetBool();
     }
     if (document.HasMember("publishers") &&
-        !ParseAliases(document["publishers"], parsed.publishers, ParsePublisher))
+        !ParseAliases(document["publishers"], credentials, parsed.publishers, ParsePublisher, invalid_alias))
         return false;
     if (document.HasMember("subscriptions") &&
-        !ParseAliases(document["subscriptions"], parsed.subscriptions, ParseSubscription))
+        !ParseAliases(document["subscriptions"], credentials, parsed.subscriptions, ParseSubscription,
+                      invalid_alias))
         return false;
     if (parsed.publishers.empty() && parsed.subscriptions.empty())
         return false;

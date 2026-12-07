@@ -216,7 +216,8 @@ void PushGateway::Run() {
                                     else
                                         status = 503;
                                 } else if (claim->sns.type == SnsType::SubscriptionConfirmation) {
-                                    const auto confirmed = sns_auth_.Confirm(claim->sns);
+                                    const auto confirmed =
+                                        sns_auth_.Confirm(claim->sns, claim->config->identity.get());
                                     if (confirmed == Status::Ok)
                                         status = 204;
                                     else if (confirmed != Status::Pending)

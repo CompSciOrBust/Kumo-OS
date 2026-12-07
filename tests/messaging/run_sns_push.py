@@ -126,7 +126,7 @@ try:
                             "provider": "aws",
                             "mode": "push",
                             "subscription": topic,
-                            "path": "/api/v1/messaging/jobs",
+                            "push": {"path": "/api/v1/messaging/jobs"},
                         }
                     },
                 }

@@ -14,7 +14,7 @@ u64 Now() {
 } // namespace
 
 Result SnsAuth::Start() {
-    if (const auto result = InitializePushCrypto(); R_FAILED(result))
+    if (const auto result = InitializeMessagingCrypto(); R_FAILED(result))
         return result;
     const auto created = threadCreate(
         &thread_, [](void *context) { static_cast<SnsAuth *>(context)->Run(); }, this, nullptr, 64 * 1024, 44,
@@ -69,17 +69,19 @@ Authentication SnsAuth::Verify(const SnsMessage &message) {
     return VerifySnsSignature(message, pem, wall) ? Authentication::Valid : Authentication::Invalid;
 }
 
-Status SnsAuth::Confirm(const SnsMessage &message) {
+Status SnsAuth::Confirm(const SnsMessage &message, const RequestCredential *identity) {
     std::scoped_lock lock(mutex_);
     const auto now = Now();
     std::erase_if(confirmations_, [&](const auto &c) { return !c.running && c.expires <= now; });
-    auto item = std::ranges::find_if(
-        confirmations_, [&](const auto &c) { return c.topic == message.topic && c.token == message.token; });
+    auto item = std::ranges::find_if(confirmations_, [&](const auto &c) {
+        return c.topic == message.topic && c.token == message.token && c.identity == identity;
+    });
     if (item != confirmations_.end())
         return item->status;
     if (confirmations_.size() >= 16)
         return Status::Busy;
-    confirmations_.push_back({message.topic, message.token, Status::Pending, 0, now + 3600 * Second});
+    confirmations_.push_back(
+        {message.topic, message.token, identity, Status::Pending, 0, now + 3600 * Second});
     condvarWakeOne(&changed_);
     return Status::Pending;
 }
@@ -109,12 +111,14 @@ void SnsAuth::Run() {
         });
         if (confirmation != confirmations_.end()) {
             const auto topic = confirmation->topic, token = confirmation->token;
+            const auto *identity = confirmation->identity;
             confirmation->running = true;
             lock.unlock();
-            const auto status = ConfirmSnsSubscription(topic, token);
+            const auto status = ConfirmSnsSubscription(identity, topic, token);
             lock.lock();
-            confirmation = std::ranges::find_if(
-                confirmations_, [&](const auto &c) { return c.topic == topic && c.token == token; });
+            confirmation = std::ranges::find_if(confirmations_, [&](const auto &c) {
+                return c.topic == topic && c.token == token && c.identity == identity;
+            });
             confirmation->status = status;
             confirmation->retry_at = Now() + 5 * Second;
             confirmation->running = false;

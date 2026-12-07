@@ -389,16 +389,13 @@ class Root final : public ServiceObject {
                             }
                             for (const auto &entry : self.runtime_->config.buckets)
                                 if (entry.name == name) {
-                                    for (const auto &cred : self.runtime_->credentials)
-                                        if (cred->name == entry.credential) {
-                                            auto object =
-                                                MakeObject<Bucket>(entry.provider_bucket, cred.get());
-                                            if (!object)
-                                                return MAKERESULT(491,
-                                                                  static_cast<u32>(Error::ResourceExhausted));
-                                            args.ReturnObject(std::move(object));
-                                            return 0;
-                                        }
+                                    auto object =
+                                        MakeObject<Bucket>(entry.provider_bucket,
+                                                           self.runtime_->credentials[entry.backend].get());
+                                    if (!object)
+                                        return MAKERESULT(491, static_cast<u32>(Error::ResourceExhausted));
+                                    args.ReturnObject(std::move(object));
+                                    return 0;
                                 }
                             return MAKERESULT(491, static_cast<u32>(Error::NotFound));
                         }>(1, mapped),

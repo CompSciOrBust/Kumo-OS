@@ -1,4 +1,5 @@
 #include "gcp_pubsub.hpp"
+#include "credentials.hpp"
 #include "platform.hpp"
 #include "provider_support.hpp"
 
@@ -18,8 +19,6 @@ namespace messaging {
 using namespace detail;
 
 namespace detail {
-
-constexpr std::size_t MaxResponseBytes = 64 * 1024;
 
 std::string Base64(std::string_view input) {
     constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -60,7 +59,14 @@ std::string BuildBody(std::string_view payload, std::string_view attributes_json
     return {buffer.GetString(), buffer.GetSize()};
 }
 
-bool GetAuthorization(std::string &authorization) {
+bool GetAuthorization(const RequestCredential *identity, std::string &authorization) {
+    if (identity) {
+        std::string token;
+        if (!identity->google || !GetConfiguredGoogleToken(*identity->google, token))
+            return false;
+        authorization = "Authorization: Bearer " + token;
+        return true;
+    }
     Service metadata{};
     if (!HasService("cld:meta") || R_FAILED(cloud_metadata::client::Connect(metadata)))
         return false;
@@ -93,15 +99,6 @@ std::string ResourceUrl(std::string_view resource, std::string_view action) {
     }
     url += action;
     return url;
-}
-
-std::size_t ReadResponse(char *data, std::size_t size, std::size_t count, void *context) {
-    auto &body = *static_cast<std::string *>(context);
-    if (size && count > (MaxResponseBytes - body.size()) / size)
-        return 0;
-    const auto bytes = size * count;
-    body.append(data, bytes);
-    return bytes;
 }
 
 void ReportAccessDenied(long status, std::string_view body) {
@@ -184,73 +181,10 @@ bool ValidAttributes(std::string_view json) {
 }
 
 namespace detail {
-std::size_t ReadCacheHeaders(char *data, std::size_t size, std::size_t count, void *context) {
-    auto &response = *static_cast<HttpReply *>(context);
-    if (size && count > 8192 / size)
-        return 0;
-    const std::string_view line(data, size * count);
-    const auto colon = line.find(':');
-    std::string key(line.substr(0, colon));
-    std::ranges::transform(key, key.begin(), [](char ch) {
-        return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch;
-    });
-    if (colon != line.npos && (key == "cache-control" || key == "age")) {
-        auto value = line.substr(colon + 1);
-        while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
-            value.remove_prefix(1);
-        auto &field = key == "age" ? response.age : response.cache_control;
-        if (field.size() + value.size() >= 1024)
-            return 0;
-        if (!field.empty())
-            field += ',';
-        field += value;
-    }
-    return line.size();
-}
-
-HttpReply Perform(const std::string &url, const std::string *request, curl_slist *headers,
-                  long timeout_seconds) {
-    HttpReply response;
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), &curl_easy_cleanup);
-    if (!curl ||
-        curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str()) != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_PROTOCOLS, long(CURLPROTO_HTTPS)) != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_PROXY, "") != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_SSL_VERIFYPEER, 1L) != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_SSL_VERIFYHOST, 2L) != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_SSL_SESSIONID_CACHE, 0L) != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L) != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, 5L) != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, timeout_seconds) != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers) != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, ReadResponse) != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &response.body) != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_HEADERFUNCTION, ReadCacheHeaders) != CURLE_OK ||
-        curl_easy_setopt(curl.get(), CURLOPT_HEADERDATA, &response) != CURLE_OK)
-        return {};
-    if (request &&
-        (curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, request->data()) != CURLE_OK ||
-         curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE, static_cast<long>(request->size())) != CURLE_OK))
-        return {};
-
-    const auto result = curl_easy_perform(curl.get());
-    response.curl_code = result;
-    if (result == CURLE_COULDNT_RESOLVE_HOST || result == CURLE_COULDNT_CONNECT ||
-        result == CURLE_PEER_FAILED_VERIFICATION || result == CURLE_SSL_CONNECT_ERROR)
-        return response;
-    if (result != CURLE_OK ||
-        curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &response.status) != CURLE_OK) {
-        response.transport = Status::OutcomeUnknown;
-        return response;
-    }
-    response.transport = Status::Ok;
-    return response;
-}
-
-HttpReply RequestGcp(std::string_view resource, std::string_view action, const std::string &request,
-                     long timeout_seconds) {
+HttpReply RequestGcp(const RequestCredential *identity, std::string_view resource, std::string_view action,
+                     const std::string &request, long timeout_seconds) {
     std::string authorization;
-    if (!GetAuthorization(authorization))
+    if (!GetAuthorization(identity, authorization))
         return {};
 
     auto *list = curl_slist_append(nullptr, authorization.c_str());
@@ -345,15 +279,16 @@ bool ReadMessage(const rapidjson::Value &value, Delivery &delivery) {
 
 } // namespace detail
 
-PublishResult PublishGcp(std::string_view topic, std::string_view payload, std::string_view attributes_json) {
-    const auto reply = RequestGcp(topic, ":publish", BuildBody(payload, attributes_json), 15);
+PublishResult PublishGcp(const RequestCredential *identity, std::string_view topic, std::string_view payload,
+                         std::string_view attributes_json) {
+    const auto reply = RequestGcp(identity, topic, ":publish", BuildBody(payload, attributes_json), 15);
     if (reply.transport != Status::Ok)
         return {reply.transport, {}};
     return ParseResponse(reply.status, reply.body);
 }
 
-Status PullGcp(std::string_view subscription, Delivery &out) {
-    const auto reply = RequestGcp(subscription, ":pull", R"({"maxMessages":1})", 2);
+Status PullGcp(const RequestCredential *identity, std::string_view subscription, Delivery &out) {
+    const auto reply = RequestGcp(identity, subscription, ":pull", R"({"maxMessages":1})", 2);
     if (const auto status = RequestStatus(reply); status != Status::Ok)
         return status;
 
@@ -411,7 +346,8 @@ bool FetchGoogleKeys(std::string &json, std::string &cache_control, std::string 
     return true;
 }
 
-Status SettleGcp(std::string_view subscription, std::string_view receipt, Settlement settlement) {
+Status SettleGcp(const RequestCredential *identity, std::string_view subscription, std::string_view receipt,
+                 Settlement settlement) {
     rapidjson::StringBuffer buffer;
     rapidjson::Writer writer(buffer);
     writer.StartObject();
@@ -425,7 +361,8 @@ Status SettleGcp(std::string_view subscription, std::string_view receipt, Settle
     }
     writer.EndObject();
     const auto action = settlement == Settlement::Ack ? ":acknowledge" : ":modifyAckDeadline";
-    return RequestStatus(RequestGcp(subscription, action, {buffer.GetString(), buffer.GetSize()}, 2));
+    return RequestStatus(
+        RequestGcp(identity, subscription, action, {buffer.GetString(), buffer.GetSize()}, 2));
 }
 
 } // namespace messaging

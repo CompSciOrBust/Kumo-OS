@@ -45,7 +45,11 @@ bool HttpPerform(const HttpRequest &r, HttpResponse &s) {
 
 namespace bucket::gcs {
 bool TokenSource::Get(std::int64_t, std::uint64_t, std::string &) {
-    return metadata_ && refresh_at_ != 0;
+    // This test exercises S3 only. The inherited GCS backend never fetches a token.
+    (void)configured_;
+    (void)token_;
+    (void)refresh_at_;
+    return false;
 }
 } // namespace bucket::gcs
 

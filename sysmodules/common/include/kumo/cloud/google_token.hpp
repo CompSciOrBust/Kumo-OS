@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string>
 
-namespace bucket::gcs {
+namespace kumo::cloud {
 struct AccessToken {
     std::string value;
     std::uint32_t expires_in = 0;
@@ -12,4 +12,4 @@ struct AccessToken {
 
 // Parse the OAuth response without accepting a token that can inject headers.
 bool ParseAccessToken(const char *data, std::size_t size, AccessToken &out);
-} // namespace bucket::gcs
+} // namespace kumo::cloud

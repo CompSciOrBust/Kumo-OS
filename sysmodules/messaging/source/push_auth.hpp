@@ -6,7 +6,7 @@
 
 namespace messaging {
 
-Result InitializePushCrypto();
+Result InitializeMessagingCrypto();
 
 enum class Authentication { Valid, Invalid, Unavailable };
 

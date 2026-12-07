@@ -60,15 +60,17 @@ Status ResponseStatus(const detail::HttpReply &reply) {
     return Status::OutcomeUnknown;
 }
 
-detail::HttpReply Request(std::string_view topic, const std::string &body, long timeout = 2) {
+detail::HttpReply Request(const RequestCredential *identity, std::string_view topic, const std::string &body,
+                          long timeout = 2) {
     std::string host, region;
     if (!ParseSnsTopic(topic, host, region))
         return {};
-    return RequestAws(host, region, "sns", "application/x-www-form-urlencoded", "", body, timeout);
+    return RequestAws(identity, host, region, "sns", "application/x-www-form-urlencoded", "", body, timeout);
 }
 } // namespace
 
-PublishResult PublishSns(std::string_view topic, std::string_view payload, std::string_view attributes) {
+PublishResult PublishSns(const RequestCredential *identity, std::string_view topic, std::string_view payload,
+                         std::string_view attributes) {
     std::string host, region;
     if (!ParseSnsTopic(topic, host, region) || payload.size() > MaxPayloadBytes ||
         !ValidAttributes(attributes) || (payload.empty() && attributes.empty()))
@@ -80,7 +82,7 @@ PublishResult PublishSns(std::string_view topic, std::string_view payload, std::
         encoded += c == '"' || c == '\\' ? 2 : c < 32 ? 6 : 1;
     if (encoded > 55 * 1024)
         return {Status::InvalidArgument, {}};
-    const auto reply = Request(topic,
+    const auto reply = Request(identity, topic,
                                "Action=Publish&Message=" + Encode(message) + "&TopicArn=" + Encode(topic) +
                                    "&Version=2010-03-31",
                                15);
@@ -93,12 +95,14 @@ PublishResult PublishSns(std::string_view topic, std::string_view payload, std::
     return {Status::Ok, std::string(id)};
 }
 
-Status ConfirmSnsSubscription(std::string_view topic, std::string_view token) {
+Status ConfirmSnsSubscription(const RequestCredential *identity, std::string_view topic,
+                              std::string_view token) {
     if (token.empty() || token.size() > 8192 || token.contains('\0'))
         return Status::InvalidArgument;
     const auto reply =
-        Request(topic, "Action=ConfirmSubscription&AuthenticateOnUnsubscribe=true&Token=" + Encode(token) +
-                           "&TopicArn=" + Encode(topic) + "&Version=2010-03-31");
+        Request(identity, topic,
+                "Action=ConfirmSubscription&AuthenticateOnUnsubscribe=true&Token=" + Encode(token) +
+                    "&TopicArn=" + Encode(topic) + "&Version=2010-03-31");
     const auto status = ResponseStatus(reply);
     if (status != Status::Ok)
         return status;
@@ -106,11 +110,11 @@ Status ConfirmSnsSubscription(std::string_view topic, std::string_view token) {
     return arn.starts_with(std::string(topic) + ":") ? Status::Ok : Status::OutcomeUnknown;
 }
 
-Status PullSns(std::string_view, Delivery &) {
+Status PullSns(const RequestCredential *, std::string_view, Delivery &) {
     return Status::InvalidArgument;
 }
 
-Status SettleSns(std::string_view, std::string_view, Settlement) {
+Status SettleSns(const RequestCredential *, std::string_view, std::string_view, Settlement) {
     return Status::InvalidArgument;
 }
 } // namespace messaging

@@ -437,21 +437,22 @@ try:
             {
                 "version": 1,
                 "push_enabled": True,
-                "aws": {"type": "ec2_instance"},
                 "subscriptions": {
                     "jobs": {
                         "provider": "aws",
                         "mode": "push",
                         "subscription": topic,
-                        "path": "/api/v1/messaging/jobs",
+                        "push": {"path": "/api/v1/messaging/jobs"},
                     },
                     "gcp": {
                         "provider": "gcp",
                         "mode": "push",
                         "subscription": "projects/example/subscriptions/jobs",
-                        "path": "/api/v1/messaging/gcp",
-                        "audience": gcp_audience,
-                        "service_account_email": "push-test@example.iam.gserviceaccount.com",
+                        "push": {
+                            "path": "/api/v1/messaging/gcp",
+                            "audience": gcp_audience,
+                            "service_account_email": "push-test@example.iam.gserviceaccount.com",
+                        },
                     },
                 },
             }

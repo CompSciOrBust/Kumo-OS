@@ -30,6 +30,8 @@ LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,
 SOURCES := $(wildcard source/*.cpp)
 OBJECTS := $(patsubst source/%.cpp,$(BUILD)/%.o,$(SOURCES)) \
     $(BUILD)/object_server.o $(BUILD)/object_workers.o $(BUILD)/cloud_client.o $(BUILD)/aws_signing.o $(BUILD)/agw_client.o
+GOOGLE_AUTH := google_auth google_credentials google_signer google_token
+OBJECTS += $(addprefix $(BUILD)/cloud-,$(addsuffix .o,$(GOOGLE_AUTH)))
 .PHONY: all clean
 all: $(TARGET).nso $(TARGET).npdm
 
@@ -37,6 +39,9 @@ $(TLS_STAMP): ../ssl/Makefile.native $(wildcard ../ssl/include/*.h)
 	$(MAKE) -C ../ssl -f Makefile.native DEVKITPRO="$(DEVKITPRO)" BUILD="$(TLS_NATIVE_BUILD)" "$@"
 
 $(BUILD)/push_auth.o $(BUILD)/sns_verify.o: $(TLS_STAMP)
+$(BUILD)/cloud-%.o: ../common/cloud/%.cpp $(TLS_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 $(BUILD)/%.o: source/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@

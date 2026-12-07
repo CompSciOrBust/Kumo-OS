@@ -157,6 +157,38 @@ ProviderReply Core::GetProvider() {
     return {u32(provider_), u32(detection_), {0, 0}};
 }
 
+Error Core::GetSetting(std::string_view key, std::string &out) {
+    if (!ValidSettingKey(key))
+        return Error::InvalidArgument;
+    const auto state = GetProvider();
+    if (state.detection != u32(Detection::Detected))
+        return Error::Unavailable;
+    std::unique_lock lock(settings_work_, std::try_to_lock);
+    if (!lock.owns_lock())
+        return Error::ResourceExhausted;
+
+    Response response;
+    if (state.provider == u32(Provider::Aws)) {
+        std::string session;
+        if (!AwsSession(session) ||
+            !Request("GET", "/latest/meta-data/tags/instance/" + std::string(key),
+                     {"X-aws-ec2-metadata-token: " + session}, MaxSettingValueBytes, response))
+            return Error::Unavailable;
+    } else if (state.provider == u32(Provider::Gcp)) {
+        if (!ReadGoogleMetadata(response, "/computeMetadata/v1/instance/attributes/" + std::string(key),
+                                MaxSettingValueBytes))
+            return Error::Unavailable;
+    } else {
+        return Error::Unsupported;
+    }
+    if (response.status != 200)
+        return MapHttpStatus(response.status);
+    if (!response.body.empty() && !IsValidMetadataText(response.body))
+        return Error::InvalidResponse;
+    out = std::move(response.body);
+    return Error{};
+}
+
 Error Core::GetField(Field field, std::string &out) {
     const auto field_index = static_cast<unsigned>(field);
     if (field_index >= 5)

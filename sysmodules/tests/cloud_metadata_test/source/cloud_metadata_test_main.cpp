@@ -190,6 +190,50 @@ int main() {
         ++failures;
     }
 
+    Service settings{};
+    if (R_FAILED(client::ConnectSettings(settings))) {
+        log("[cloud_test] FAIL connect cld:set\n");
+        ++failures;
+    } else {
+        Protocol info{};
+        if (R_FAILED(client::GetProtocol(settings, info)) || info.major != 1 ||
+            info.capabilities != CapabilityDeploymentSettings) {
+            log("[cloud_test] FAIL cld:set protocol\n");
+            ++failures;
+        }
+        const auto failed = [](Error error) { return MAKERESULT(ResultModule, static_cast<u32>(error)); };
+        char value[64]{};
+        Output out{};
+        if (R_SUCCEEDED(client::GetGcpAccessToken(settings, value, sizeof(value), out))) {
+            log("[cloud_test] FAIL cld:set accepted credential command\n");
+            ++failures;
+        }
+        rc = client::GetSetting(settings, "../service-accounts", value, sizeof(value), out);
+        if (rc != failed(Error::InvalidArgument)) {
+            log("[cloud_test] FAIL cld:set invalid key\n");
+            ++failures;
+        }
+        if (provider.detection == u32(Detection::Detected)) {
+            constexpr std::string_view expected = "test-bucket";
+            rc = client::GetSetting(settings, "UPLOADS_BUCKET", value, 1, out);
+            if (R_FAILED(rc) || out.status != 1 || out.required_bytes != expected.size() || out.bytes_written) {
+                log("[cloud_test] FAIL cld:set small buffer\n");
+                ++failures;
+            }
+            rc = client::GetSetting(settings, "UPLOADS_BUCKET", value, sizeof(value), out);
+            if (R_FAILED(rc) || out.status || std::string_view(value, out.bytes_written) != expected) {
+                log("[cloud_test] FAIL cld:set value\n");
+                ++failures;
+            }
+            rc = client::GetSetting(settings, "MISSING_SETTING", value, sizeof(value), out);
+            if (rc != failed(Error::NotFound)) {
+                log("[cloud_test] FAIL cld:set missing key\n");
+                ++failures;
+            }
+        }
+        serviceClose(&settings);
+    }
+
     serviceClose(&service);
     if (failures)
         log("[cloud_test] COMPLETE failures=1\n");

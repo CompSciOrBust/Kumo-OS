@@ -9,6 +9,7 @@ class Core {
   public:
     void Detect();
     ProviderReply GetProvider();
+    Error GetSetting(std::string_view key, std::string &out);
     Error GetField(Field field, std::string &out);
     Error GetToken(std::string &out, std::uint32_t &remaining);
     Error GetAwsCredentials(std::string &out, std::uint32_t &remaining);
@@ -19,7 +20,7 @@ class Core {
         std::uint64_t until = 0;
     };
 
-    std::mutex mutex_, work_;
+    std::mutex mutex_, work_, settings_work_;
 
     Provider provider_ = Provider::Other;
     Detection detection_ = Detection::Pending;

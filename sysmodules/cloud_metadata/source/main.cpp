@@ -113,6 +113,39 @@ class Root final : public ServiceObject {
     Core *core_;
 };
 
+class SettingsRoot final : public ServiceObject {
+  public:
+    explicit SettingsRoot(Core *core) : core_(core) {}
+
+    bool Dispatch(ConcurrentRequest &r, ConcurrentReply &reply) override {
+        static constexpr CommandTable commands({
+            MakeCommand<SettingsRoot, NoData, Protocol, 0, 0,
+                        [](SettingsRoot &, const NoData &, Protocol &out, Arguments<0, 0> &) -> Result {
+                            out = {1, 0, CapabilityDeploymentSettings, 0};
+                            return 0;
+                        }>(0),
+            MakeCommand<SettingsRoot, NoData, Output, 1, 1,
+                        [](SettingsRoot &self, const NoData &, Output &out, Arguments<1, 1> &args) -> Result {
+                            const auto input = args.In(0);
+                            if (!input.GetPointer() || !input.GetSize() || (input.GetSize() > MaxSettingKeyBytes))
+                                return Failure(Error::InvalidArgument);
+                            const std::string key(reinterpret_cast<const char *>(input.GetPointer()),
+                                                  input.GetSize());
+                            std::string value;
+                            const auto error = self.core_->GetSetting(key, value);
+                            if (error != Error{})
+                                return Failure(error);
+                            CopyOutput(value, 0, out, args.Out(0));
+                            return 0;
+                        }>(1, mapped),
+        });
+        return commands.Dispatch(this, r, reply);
+    }
+
+  private:
+    Core *core_;
+};
+
 void DetectionThread(void *arg) {
     auto *core = static_cast<Core *>(arg);
     unsigned delay = 1;
@@ -141,15 +174,16 @@ int main() {
         svcOutputDebugString(m, sizeof(m) - 1);
         return 1;
     }
-    static ObjectServer server({32, 32, 64});
-    auto rc = server.Register(
-        {"cld:meta", 32, &core, [](void *p) { return MakeObject<Root>(static_cast<Core *>(p)); }});
-    if (R_FAILED(rc)) {
+    static ObjectServer server({48, 48, 64});
+    if (R_FAILED(server.Register(
+            {"cld:meta", 32, &core, [](void *p) { return MakeObject<Root>(static_cast<Core *>(p)); }})) ||
+        R_FAILED(server.Register(
+            {SettingsServiceName, 16, &core, [](void *p) { return MakeObject<SettingsRoot>(static_cast<Core *>(p)); }}))) {
         constexpr char m[] = "[cloud_metadata] registration failed\n";
         svcOutputDebugString(m, sizeof(m) - 1);
         return 1;
     }
-    constexpr char msg[] = "[cloud_metadata] serving cld:meta\n";
+    constexpr char msg[] = "[cloud_metadata] serving cld:meta and cld:set\n";
     svcOutputDebugString(msg, sizeof(msg) - 1);
     return R_FAILED(server.RunConcurrent({4})) ? 1 : 0;
 }

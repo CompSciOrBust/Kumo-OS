@@ -6,6 +6,16 @@ Result Connect(Service &s) {
     return smGetService(&s, "cld:meta");
 }
 
+Result ConnectSettings(Service &s) {
+    return smGetService(&s, SettingsServiceName);
+}
+
+Result GetSetting(Service &s, std::string_view key, void *buffer, size_t n, Output &out) {
+    return serviceDispatchOut(&s, 1, out,
+        .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In, SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+        .buffers = {{key.data(), key.size()}, {buffer, n}});
+}
+
 Result GetProtocol(Service &s, Protocol &out) {
     return serviceDispatchOut(&s, 0, out);
 }

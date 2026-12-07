@@ -83,12 +83,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(404)
             return
 
-        if self.path == "/latest/meta-data/tags/instance/Name" and self.server.mode == "aws":
+        if self.path.startswith("/latest/meta-data/tags/instance/") and self.server.mode == "aws":
             if self.headers.get("X-aws-ec2-metadata-token") != "aws-test-session":
                 self.server.errors.append("missing AWS session")
                 self.reply(400)
                 return
-            self.reply(200, b"aws-test-vm")
+            key = self.path.rsplit("/", 1)[1]
+            values = {"Name": b"aws-test-vm", "UPLOADS_BUCKET": b"test-bucket"}
+            if key in values:
+                self.reply(200, values[key])
+            else:
+                self.reply(404)
             return
 
         if self.server.mode not in ("gcp", "conflict"):
@@ -104,6 +109,7 @@ class Handler(BaseHTTPRequestHandler):
             "/computeMetadata/v1/instance/zone": b"projects/123/zones/europe-west2-a",
             "/computeMetadata/v1/instance/id": b"123456789",
             "/computeMetadata/v1/instance/name": b"test-vm",
+            "/computeMetadata/v1/instance/attributes/UPLOADS_BUCKET": b"test-bucket",
             "/computeMetadata/v1/instance/network-interfaces/0/ip": b"10.1.2.3",
         }
         token_path = "/computeMetadata/v1/instance/service-accounts/default/token"

@@ -6,10 +6,14 @@
 namespace cloud_metadata::client {
 
 Result Connect(Service &service);
+Result ConnectSettings(Service &service);
 
 Result GetProtocol(Service &service, Protocol &out);
 
 Result GetProvider(Service &service, ProviderReply &out);
+
+// Use a session returned by ConnectSettings. GetProtocol works on either port.
+Result GetSetting(Service &service, std::string_view key, void *buffer, size_t size, Output &out);
 
 Result GetField(Service &service, Field field, void *buffer, size_t size, Output &out);
 

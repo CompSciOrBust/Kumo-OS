@@ -16,7 +16,8 @@
         "permissions": "0x0000000000200000"
     },
     "service_host": [
-        "cld:meta"
+        "cld:meta",
+        "cld:set"
     ],
     "service_access": [
         "bsd:u",

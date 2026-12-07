@@ -17,7 +17,8 @@
     },
     "service_host": [],
     "service_access": [
-        "cld:meta"
+        "cld:meta",
+        "cld:set"
     ],
     "kernel_capabilities": [
         {

@@ -119,7 +119,7 @@ void OnWebSocket(WebSocketContext &context) {
 
         Result result;
         do {
-            result = context.Send(WebSocketOpcode::Text, "fixture ready");
+            result = context.SendText("fixture ready");
             if (result == WouldBlock)
                 svcSleepThread(RetryDelayNs);
         } while (result == WouldBlock);
@@ -129,7 +129,7 @@ void OnWebSocket(WebSocketContext &context) {
         if (event.opcode == WebSocketOpcode::Text && event.payload.size() == 8 &&
             std::string_view(reinterpret_cast<const char *>(event.payload.data()), event.payload.size()) == "__slow__") {
             do {
-                result = context.Send(WebSocketOpcode::Text, "slow-start");
+                result = context.SendText("slow-start");
                 if (result == WouldBlock) svcSleepThread(RetryDelayNs);
             } while (result == WouldBlock);
             if (R_FAILED(result)) return;

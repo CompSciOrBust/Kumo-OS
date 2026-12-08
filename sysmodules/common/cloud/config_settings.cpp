@@ -1,5 +1,5 @@
 #include <kumo/cloud/config_settings.hpp>
-#include <cloud_metadata/client.hpp>
+#include <kumo/cloud_metadata.hpp>
 
 #include <algorithm>
 #include <array>
@@ -19,17 +19,10 @@ ConfigSettings MakeConfigSettings() {
             if (R_FAILED(tipcDispatchInOut(smGetServiceSessionTipc(), AtmosphereHasService, name, present)))
                 return false;
             if (present) {
-                Service service{};
-                if (R_FAILED(cloud_metadata::client::ConnectSettings(service)))
-                    return false;
-                std::array<char, cloud_metadata::MaxSettingValueBytes> buffer{};
-                cloud_metadata::Output reply{};
-                const auto rc = cloud_metadata::client::GetSetting(service, key, buffer.data(), buffer.size(),
-                                                                  reply);
-                serviceClose(&service);
+                std::array<char, cloud_metadata::MaxSettingValueBytes + 1> buffer{};
+                CloudMetadataOutput reply{};
+                const auto rc = kumo::cloudMetadataGetSetting(key, buffer, reply);
                 if (R_SUCCEEDED(rc)) {
-                    if (reply.status || reply.bytes_written > buffer.size())
-                        return false;
                     out.assign(buffer.data(), reply.bytes_written);
                     return true;
                 }

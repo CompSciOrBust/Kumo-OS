@@ -12,7 +12,7 @@ BUILD := build/native/$(VARIANT)
 OUT := out/nintendo_nx_arm64_armv8a/$(VARIANT)
 TARGET := $(OUT)/cloud_metadata
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
-CXXFLAGS := $(ARCH) -O2 -g -fPIE -ffunction-sections -fdata-sections -D__SWITCH__ -D_GNU_SOURCE -DCURL_STATICLIB $(if $(filter 1,$(CLOUD_METADATA_TEST_HTTP)),-DCLOUD_METADATA_TEST_HTTP,) -Iinclude -I../common/include -I$(DEVKITPRO)/libnx/include -I$(DEVKITPRO)/portlibs/switch/include -isystem ../../vendor/rapidjson/include -std=gnu++23 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wno-missing-field-initializers
+CXXFLAGS := $(ARCH) -O2 -g -fPIE -ffunction-sections -fdata-sections -D__SWITCH__ -D_GNU_SOURCE -DCURL_STATICLIB $(if $(filter 1,$(CLOUD_METADATA_TEST_HTTP)),-DCLOUD_METADATA_TEST_HTTP,) -Iinclude -I../../libkumo/internal/include -I../common/include -I$(DEVKITPRO)/libnx/include -I$(DEVKITPRO)/portlibs/switch/include -isystem ../../vendor/rapidjson/include -std=gnu++23 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wno-missing-field-initializers
 LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,now
 SOURCES := $(wildcard source/*.cpp)
 OBJECTS := $(patsubst source/%.cpp,$(BUILD)/%.o,$(SOURCES)) $(BUILD)/object_server.o $(BUILD)/object_workers.o

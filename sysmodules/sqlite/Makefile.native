@@ -17,7 +17,7 @@ SQLITE_BUILD := $(abspath $(BUILD)/sqlite)
 SQLITE_FILES := $(if $(wildcard $(SQLITE_SOURCE)/configure),$(addprefix $(SQLITE_SOURCE)/,$(shell git -C "$(SQLITE_SOURCE)" ls-files 2>/dev/null)))
 SOURCES := source/main.cpp $(wildcard ../common/source/ipc/*.cpp)
 OBJECTS := $(patsubst %.cpp,$(BUILD)/%.o,$(subst ../common/,common/,$(SOURCES))) $(BUILD)/sqlite3.o
-INCLUDES := -Iinclude -I../common/include -I$(SQLITE_BUILD) -I$(DEVKITPRO)/libnx/include
+INCLUDES := -Iinclude -I../../libkumo/internal/include -I../common/include -I$(SQLITE_BUILD) -I$(DEVKITPRO)/libnx/include
 OPTIMIZATION := $(if $(filter release,$(VARIANT)),-O2,-Os)
 COMMON_FLAGS := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft $(OPTIMIZATION) -g \
     -Wall -Wextra -Werror -Wno-missing-field-initializers -fPIE -ffunction-sections -fdata-sections \

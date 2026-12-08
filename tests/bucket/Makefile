@@ -1,6 +1,6 @@
 CXX ?= c++
 ROOT := ../..
-CPPFLAGS := -I$(ROOT)/sysmodules/bucket/include -I$(ROOT)/sysmodules/bucket/source -I$(ROOT)/sysmodules/common/include \
+CPPFLAGS := -I$(ROOT)/libkumo/internal/include -I$(ROOT)/sysmodules/bucket/include -I$(ROOT)/sysmodules/bucket/source -I$(ROOT)/sysmodules/common/include \
     -I$(ROOT)/sysmodules/cloud_metadata/include -isystem $(ROOT)/vendor/rapidjson/include
 CXXFLAGS := -std=c++17 -Wall -Wextra -Werror
 BUILD ?= /tmp/horizon-bucket-tests
@@ -57,4 +57,4 @@ all: $(BUILD)/s3_backend_test
 $(BUILD)/s3_backend_test: s3_backend_test.cpp $(SOURCE)/s3_backend.cpp $(SOURCE)/gcs_backend.cpp \
     $(SOURCE)/gcs_presign.cpp $(SOURCE)/gcs_request.cpp $(SOURCE)/protocol.cpp | $(BUILD)
 	$(CXX) $(CPPFLAGS) -Istubs \
-	    -I$(ROOT)/sysmodules/cloud_metadata/sdk/include $(CXXFLAGS) -std=c++20 $^ -o $@
+	    -I$(ROOT)/libkumo/include $(CXXFLAGS) -std=c++20 $^ -o $@

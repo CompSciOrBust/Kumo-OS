@@ -1,4 +1,5 @@
-#include <messaging/client.hpp>
+#include <kumo/messaging.h>
+#include <string_view>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -26,7 +27,6 @@ void __libnx_exit(int) {
     svcExitProcess();
 }
 }
-using namespace messaging;
 unsigned failures = 0;
 
 void Check(bool ok, const char *label) {
@@ -37,62 +37,62 @@ void Check(bool ok, const char *label) {
         ++failures;
 }
 
-bool Receive(Service &subscription, ReceiveResult &result) {
-    static std::array<std::byte, MaxPayloadBytes> payload;
-    static std::array<char, MaxAttributesBytes> attributes;
-    static std::array<char, MaxMessageIdBytes> id;
+bool Receive(MessagingSubscription &subscription, MessagingMessage &result) {
+    static std::array<std::byte, MessagingMaxPayloadBytes> payload;
+    static std::array<char, MessagingMaxAttributesBytes> attributes;
+    static std::array<char, MessagingMaxMessageIdBytes> id;
     for (unsigned i = 0; i < 160; ++i) {
-        auto rc = client::TryReceive(subscription, payload, attributes, id, result);
+        const MessagingReceiveBuffers buffers{payload.data(), payload.size(), attributes.data(),
+                                              attributes.size(), id.data(), id.size()};
+        auto rc = messagingTryReceive(&subscription, &buffers, &result);
         if (R_FAILED(rc))
             return false;
-        if (result.status == static_cast<u32>(Status::Ok)) {
+        if (result.status == MessagingOk) {
             constexpr unsigned char expected[] = {0, 255, 'S', 'Q', 'S', 0, 128};
             // Serialization may normalize Unicode escaping; compare payload and attribute keys.
-            std::string_view actual(attributes.data(), result.attributes_bytes);
-            return result.payload_bytes == sizeof(expected) &&
-                   !std::memcmp(payload.data(), expected, sizeof(expected)) && result.message_id_bytes &&
+            std::string_view actual(attributes.data(), result.attributes_size);
+            return result.payload_size == sizeof(expected) &&
+                   !std::memcmp(payload.data(), expected, sizeof(expected)) && result.message_id_size &&
                    actual.find("live-aws") != actual.npos && actual.find("unicode") != actual.npos;
         }
-        if (result.status != static_cast<u32>(Status::WouldBlock))
+        if (result.status != MessagingWouldBlock)
             return false;
         svcSleepThread(250000000);
     }
     return false;
 }
 
-bool Settle(Service &subscription, u64 receipt, bool ack) {
-    Status status{};
-    auto rc = ack ? client::Ack(subscription, receipt, status) : client::Nack(subscription, receipt, status);
-    if (R_FAILED(rc) || status != Status::Pending)
+bool Settle(MessagingSubscription &subscription, u64 receipt, bool ack) {
+    MessagingStatus status{};
+    auto rc = ack ? messagingAck(&subscription, receipt, &status) : messagingNack(&subscription, receipt, &status);
+    if (R_FAILED(rc) || status != MessagingPending)
         return false;
     for (unsigned i = 0; i < 80; ++i) {
-        rc = client::GetSettlement(subscription, receipt, status);
+        rc = messagingGetSettlement(&subscription, receipt, &status);
         if (R_FAILED(rc))
             return false;
-        if (status != Status::Pending)
-            return status == Status::Ok;
+        if (status != MessagingPending)
+            return status == MessagingOk;
         svcSleepThread(100000000);
     }
     return false;
 }
 
 int main() {
-    Service root{}, subscription{};
+    MessagingSubscription subscription{};
     Result rc = 1;
     for (unsigned i = 0; i < 160; ++i) {
-        rc = client::ConnectInput(root);
+        rc = messagingOpenSubscription("jobs", &subscription);
         if (R_SUCCEEDED(rc))
             break;
         svcSleepThread(250000000);
     }
     Check(R_SUCCEEDED(rc), "connect push input");
-    if (!failures)
-        Check(R_SUCCEEDED(client::OpenSubscription(root, "jobs", subscription)), "open push subscription");
     if (!failures) {
         constexpr char ready[] = "[messaging_test] READY push consumer\n";
         svcOutputDebugString(ready, sizeof(ready) - 1);
         for (unsigned i = 0; i < 3; ++i) {
-            ReceiveResult delivery{};
+            MessagingMessage delivery{};
             const bool received = Receive(subscription, delivery);
             Check(received, "receive signed SNS binary envelope");
             if (!received)
@@ -100,8 +100,7 @@ int main() {
             Check(Settle(subscription, delivery.receipt, i != 1), i == 1 ? "nack webhook" : "ack webhook");
         }
     }
-    serviceClose(&subscription);
-    serviceClose(&root);
+    messagingCloseSubscription(&subscription);
     char line[100];
     std::snprintf(line, sizeof(line), "[messaging_test] COMPLETE failures=%u\n", failures);
     svcOutputDebugString(line, std::strlen(line));

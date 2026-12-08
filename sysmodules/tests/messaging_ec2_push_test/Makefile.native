@@ -1,3 +1,5 @@
+LIBKUMO_DIR := ../../../libkumo
+LIBKUMO := $(LIBKUMO_DIR)/build/libkumo.a
 # Independent devkitPro/libnx build for the hello program.
 # The module's release, debug and audit outputs follow the usual project layout.
 DEVKITPRO ?= /opt/devkitpro
@@ -13,9 +15,9 @@ BUILD := build/native/$(VARIANT)
 OUT := out/nintendo_nx_arm64_armv8a/$(VARIANT)
 TARGET := $(OUT)/messaging_ec2_push_test
 
-SOURCES := source/messaging_ec2_push_test_main.cpp ../../messaging/sdk/source/client.cpp
-OBJECTS := $(foreach src,$(SOURCES),$(BUILD)/$(subst ../../messaging/,messaging/,$(subst ../../common/,common/,$(src))).o)
-INCLUDES := -I../../messaging/include -I../../messaging/sdk/include -I../../common/include -I../../.. \
+SOURCES := source/messaging_ec2_push_test_main.cpp
+OBJECTS := $(addprefix $(BUILD)/,$(addsuffix .o,$(SOURCES)))
+INCLUDES := -I../../../libkumo/include -I../../common/include -I../../.. \
     -I$(DEVKITPRO)/libnx/include
 # Debug and audit use the smaller optimization level; project assertions are
 # active in all variants and do not depend on Atmosphere build defines.
@@ -38,12 +40,12 @@ $(TARGET).npdm: messaging_ec2_push_test.json
 	@mkdir -p $(OUT)
 	$(NPDMTOOL) $< $@
 
-$(TARGET).elf: $(OBJECTS)
+$(TARGET).elf: $(OBJECTS) $(LIBKUMO)
 	@mkdir -p $(OUT)
-	$(CXX) $(LDFLAGS) $(OBJECTS) -L$(DEVKITPRO)/libnx/lib -lnx -o $@
+	$(CXX) $(LDFLAGS) $(OBJECTS) $(LIBKUMO) -L$(DEVKITPRO)/libnx/lib -lnx -o $@
 
 define compile_source
-$(BUILD)/$(subst ../../messaging/,messaging/,$(subst ../../common/,common/,$(1))).o: $(1)
+$(BUILD)/$(1).o: $(1)
 	@mkdir -p $$(dir $$@)
 	$(if $(filter %.cpp,$(1)),$(CXX) $(CXXFLAGS),$(CC) $(CFLAGS)) -MMD -MP -c $$< -o $$@
 endef
@@ -52,3 +54,4 @@ $(foreach src,$(SOURCES),$(eval $(call compile_source,$(src))))
 -include $(OBJECTS:.o=.d)
 clean:
 	rm -rf $(BUILD) $(OUT)
+include $(LIBKUMO_DIR)/consumer.mk

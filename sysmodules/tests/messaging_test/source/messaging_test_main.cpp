@@ -1,4 +1,5 @@
-#include <messaging/client.hpp>
+#include <kumo/messaging.h>
+#include <string_view>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -26,7 +27,6 @@ void __libnx_exit(int) {
     svcExitProcess();
 }
 }
-using namespace messaging;
 unsigned failures = 0;
 
 void Check(bool ok, const char *label) {
@@ -37,117 +37,103 @@ void Check(bool ok, const char *label) {
         ++failures;
 }
 
-bool Receive(Service &subscription, ReceiveResult &result) {
-    static std::array<std::byte, MaxPayloadBytes> payload;
-    static std::array<char, MaxAttributesBytes> attributes;
-    static std::array<char, MaxMessageIdBytes> id;
+bool Receive(MessagingSubscription &subscription, MessagingMessage &result) {
+    static std::array<std::byte, MessagingMaxPayloadBytes> payload;
+    static std::array<char, MessagingMaxAttributesBytes> attributes;
+    static std::array<char, MessagingMaxMessageIdBytes> id;
     for (unsigned i = 0; i < 160; ++i) {
-        auto rc = client::TryReceive(subscription, payload, attributes, id, result);
+        const MessagingReceiveBuffers buffers{payload.data(), payload.size(), attributes.data(),
+                                              attributes.size(), id.data(), id.size()};
+        auto rc = messagingTryReceive(&subscription, &buffers, &result);
         if (R_FAILED(rc))
             return false;
-        if (result.status == static_cast<u32>(Status::Ok)) {
+        if (result.status == MessagingOk) {
             constexpr unsigned char expected[] = {0, 255, 'S', 'Q', 'S', 0, 128};
             // Serialization may normalize Unicode escaping; compare payload and attribute keys.
-            std::string_view actual(attributes.data(), result.attributes_bytes);
-            return result.payload_bytes == sizeof(expected) &&
-                   !std::memcmp(payload.data(), expected, sizeof(expected)) && result.message_id_bytes &&
+            std::string_view actual(attributes.data(), result.attributes_size);
+            return result.payload_size == sizeof(expected) &&
+                   !std::memcmp(payload.data(), expected, sizeof(expected)) && result.message_id_size &&
                    actual.find("live-aws") != actual.npos && actual.find("unicode") != actual.npos;
         }
-        if (result.status != static_cast<u32>(Status::WouldBlock))
+        if (result.status != MessagingWouldBlock)
             return false;
         svcSleepThread(250000000);
     }
     return false;
 }
 
-bool Settle(Service &subscription, u64 receipt, bool ack) {
-    Status status{};
-    auto rc = ack ? client::Ack(subscription, receipt, status) : client::Nack(subscription, receipt, status);
-    if (R_FAILED(rc) || status != Status::Pending)
+bool Settle(MessagingSubscription &subscription, u64 receipt, bool ack) {
+    MessagingStatus status{};
+    auto rc = ack ? messagingAck(&subscription, receipt, &status) : messagingNack(&subscription, receipt, &status);
+    if (R_FAILED(rc) || status != MessagingPending)
         return false;
     for (unsigned i = 0; i < 80; ++i) {
-        rc = client::GetSettlement(subscription, receipt, status);
+        rc = messagingGetSettlement(&subscription, receipt, &status);
         if (R_FAILED(rc))
             return false;
-        if (status != Status::Pending)
-            return status == Status::Ok;
+        if (status != MessagingPending)
+            return status == MessagingOk;
         svcSleepThread(100000000);
     }
     return false;
 }
 
 int main() {
-    Service output{}, input{}, publisher{}, subscription{};
+    MessagingPublisher publisher{};
+    MessagingSubscription subscription{};
     Result rc = 1;
     for (unsigned i = 0; i < 160; ++i) {
-        rc = client::ConnectOutput(output);
+        rc = messagingOpenPublisher("jobs", &publisher);
         if (R_SUCCEEDED(rc))
             break;
         svcSleepThread(250000000);
     }
-    Check(R_SUCCEEDED(rc), "connect output");
-    Check(R_SUCCEEDED(client::ConnectInput(input)), "connect input");
-    if (!failures) {
-        Check(R_SUCCEEDED(client::OpenPublisher(output, "jobs", publisher)), "open publisher");
-        Check(R_SUCCEEDED(client::OpenSubscription(input, "jobs", subscription)), "open subscription");
-    }
+    Check(R_SUCCEEDED(rc), "open publisher");
+    Check(R_SUCCEEDED(messagingOpenSubscription("jobs", &subscription)), "open subscription");
     if (!failures) {
         bool published = false;
         // Metadata detection and network-time synchronization finish after startup.
         for (unsigned attempt = 0; attempt < 120 && !published; ++attempt) {
-            Service operation{};
-            if (R_FAILED(client::CreatePublishOperation(publisher, operation)))
-                break;
             constexpr unsigned char bytes[] = {0, 255, 'S', 'Q', 'S', 0, 128};
-            Status status{};
-            rc = client::BeginPublish(operation, {reinterpret_cast<const std::byte *>(bytes), sizeof(bytes)},
-                                      R"({"event":"live-aws","unicode":"\u2603"})", status);
-            OperationResult result{};
-            std::array<char, MaxMessageIdBytes> id{};
-            if (R_SUCCEEDED(rc) && status == Status::Ok) {
-                for (unsigned i = 0; i < 200; ++i) {
-                    rc = client::GetPublishResult(operation, id, result);
-                    if (R_FAILED(rc) || result.status != static_cast<u32>(Status::Pending))
-                        break;
-                    svcSleepThread(100000000);
-                }
-                published = R_SUCCEEDED(rc) && result.status == static_cast<u32>(Status::Ok) &&
-                            result.message_id_bytes;
-            }
-            serviceClose(&operation);
+            MessagingPublishResult result{};
+            std::array<char, MessagingMaxMessageIdBytes> id{};
+            rc = messagingPublishAndWait(&publisher, bytes, sizeof(bytes),
+                                        R"({"event":"live-aws","unicode":"☃"})",
+                                        id.data(), id.size(), 20'000'000'000, &result);
+            published = R_SUCCEEDED(rc) && result.status == MessagingOk && result.message_id_size;
             if (!published) {
                 char line[128];
-                std::snprintf(line, sizeof(line), "[messaging_test] readiness rc=%x status=%u result=%u\n",
-                              rc, static_cast<u32>(status), result.status);
+                std::snprintf(line, sizeof(line), "[messaging_test] readiness rc=%x result=%u\n",
+                              rc, static_cast<u32>(result.status));
                 svcOutputDebugString(line, std::strlen(line));
-                if (result.status != static_cast<u32>(Status::Unavailable))
+                if (result.status != MessagingUnavailable)
                     break;
                 svcSleepThread(500000000);
             }
         }
         Check(published, "publish binary payload and attributes");
         if (published) {
-            ReceiveResult first{};
+            MessagingMessage first{};
             const bool received = Receive(subscription, first);
             Check(received, "receive binary payload and attributes");
             if (received) {
                 // Hold beyond the initial 15-second visibility period to exercise renewal.
                 svcSleepThread(18000000000LL);
                 Check(Settle(subscription, first.receipt, false), "nack after visibility renewal");
-                ReceiveResult second{};
+                MessagingMessage second{};
                 const bool redelivered = Receive(subscription, second);
                 Check(redelivered && second.receipt != first.receipt, "redelivery with fresh local receipt");
                 if (redelivered)
                     Check(Settle(subscription, second.receipt, true), "ack deletes delivery");
-                Status stale{};
-                Check(R_SUCCEEDED(client::Ack(subscription, first.receipt, stale)) &&
-                          stale == Status::StaleReceipt,
+                MessagingStatus stale{};
+                Check(R_SUCCEEDED(messagingAck(&subscription, first.receipt, &stale)) &&
+                          stale == MessagingStaleReceipt,
                       "reject stale local receipt");
             }
         }
     }
-    for (auto *service : {&subscription, &publisher, &input, &output})
-        serviceClose(service);
+    messagingCloseSubscription(&subscription);
+    messagingClosePublisher(&publisher);
     char line[100];
     std::snprintf(line, sizeof(line), "[messaging_test] COMPLETE failures=%u\n", failures);
     svcOutputDebugString(line, std::strlen(line));

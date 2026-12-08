@@ -1,3 +1,5 @@
+LIBKUMO_DIR := ../../libkumo
+LIBKUMO := $(LIBKUMO_DIR)/build/libkumo.a
 DEVKITPRO ?= /opt/devkitpro
 HORIZON_MODULE_KIND := program
 TOOLCHAIN := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
@@ -7,7 +9,7 @@ BUILD := build/native/$(VARIANT)
 OUT := out/nintendo_nx_arm64_armv8a/$(VARIANT)
 TARGET := $(OUT)/asset_controller
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
-CXXFLAGS := $(ARCH) -O2 -g -fPIE -ffunction-sections -fdata-sections -D__SWITCH__ -D_GNU_SOURCE -I../api_gateway/sdk/include -I$(DEVKITPRO)/libnx/include -isystem ../../vendor/rapidjson/include -Wall -Wextra -Werror -Wno-missing-field-initializers -std=gnu++23 -fno-rtti -fno-exceptions -MMD -MP
+CXXFLAGS := $(ARCH) -O2 -g -fPIE -ffunction-sections -fdata-sections -D__SWITCH__ -D_GNU_SOURCE -I../../libkumo/include -I$(DEVKITPRO)/libnx/include -isystem ../../vendor/rapidjson/include -Wall -Wextra -Werror -Wno-missing-field-initializers -std=gnu++23 -fno-rtti -fno-exceptions -MMD -MP
 LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,now
 .PHONY: all clean
 all: $(TARGET).nso $(TARGET).npdm
@@ -17,10 +19,7 @@ $(BUILD)/main.o: source/main.cpp
 $(BUILD)/platform.o: source/platform.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
-$(BUILD)/client.o: ../api_gateway/sdk/source/client.cpp
-	@mkdir -p $(BUILD)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-$(TARGET).elf: $(BUILD)/main.o $(BUILD)/platform.o $(BUILD)/client.o
+$(TARGET).elf: $(BUILD)/main.o $(BUILD)/platform.o $(LIBKUMO)
 	@mkdir -p $(OUT)
 	$(CXX) $(LDFLAGS) $^ -L$(DEVKITPRO)/libnx/lib -lnx -o $@
 $(TARGET).nso: $(TARGET).elf
@@ -28,6 +27,7 @@ $(TARGET).nso: $(TARGET).elf
 $(TARGET).npdm: asset_controller.json
 	@mkdir -p $(OUT)
 	$(DEVKITPRO)/tools/bin/npdmtool $< $@
--include $(BUILD)/main.d $(BUILD)/platform.d $(BUILD)/client.d
+-include $(BUILD)/main.d $(BUILD)/platform.d
 clean:
 	rm -rf build out
+include $(LIBKUMO_DIR)/consumer.mk

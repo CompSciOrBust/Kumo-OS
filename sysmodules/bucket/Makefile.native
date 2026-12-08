@@ -1,3 +1,5 @@
+LIBKUMO_DIR := ../../libkumo
+LIBKUMO := $(LIBKUMO_DIR)/build/libkumo.a
 DEVKITPRO ?= /opt/devkitpro
 TOOLCHAIN := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 CC := $(TOOLCHAIN)gcc
@@ -30,14 +32,14 @@ ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
 OPTIMIZATION := $(if $(filter release,$(VARIANT)),-O2,-Os)
 COMMON_FLAGS := $(ARCH) $(OPTIMIZATION) -g -fPIE -ffunction-sections -fdata-sections -D__SWITCH__ -D_GNU_SOURCE
 CXXFLAGS := $(if $(filter 1,$(BUCKET_TEST_HTTP)),-DBUCKET_TEST_HTTP,) $(COMMON_FLAGS) \
-    -Iinclude -I../secrets/include -I../secrets/sdk/include -I../cloud_metadata/include -I../cloud_metadata/sdk/include -I../common/include \
+    -Iinclude -I../secrets/include -I../cloud_metadata/include -I../../libkumo/include -I../../libkumo/internal/include -I../common/include \
     -I$(DEVKITPRO)/libnx/include -I$(DEVKITPRO)/portlibs/switch/include \
     -isystem ../../vendor/rapidjson/include -DCURL_STATICLIB $(TLS_INCLUDES) $(TLS_FLAGS) \
     -Wall -Wextra -Werror -Wno-missing-field-initializers -std=gnu++23 -fno-rtti -fno-exceptions
 LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,now
 SOURCES := $(wildcard source/*.cpp)
 OBJECTS := $(patsubst source/%.cpp,$(BUILD)/%.o,$(SOURCES)) \
-    $(BUILD)/object_server.o $(BUILD)/object_workers.o $(BUILD)/cloud_client.o $(BUILD)/aws_signing.o $(BUILD)/secrets_client.o
+    $(BUILD)/object_server.o $(BUILD)/object_workers.o
 
 CLOUD_SOURCES := config_settings credential_secret google_auth google_credentials google_signer google_token
 OBJECTS += $(addprefix $(BUILD)/cloud-,$(addsuffix .o,$(CLOUD_SOURCES)))
@@ -71,13 +73,7 @@ $(BUILD)/cloud-%.o: ../common/cloud/%.cpp $(TLS_BUILD)/mbedtls.stamp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/secrets_client.o: ../secrets/sdk/source/client.cpp
-	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/cloud_client.o: ../cloud_metadata/sdk/source/client.cpp
-	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/object_server.o: ../common/source/ipc/kumo_ipc_object_server.cpp $(TLS_BUILD)/mbedtls.stamp
 	@mkdir -p $(dir $@)
@@ -87,9 +83,9 @@ $(BUILD)/object_workers.o: ../common/source/ipc/kumo_ipc_object_workers.cpp $(TL
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(TARGET).elf: $(OBJECTS) $(TLS_BUILD)/mbedtls.stamp
+$(TARGET).elf: $(OBJECTS) $(TLS_BUILD)/mbedtls.stamp $(LIBKUMO)
 	@mkdir -p $(OUT)
-	$(CXX) $(LDFLAGS) $(OBJECTS) $(TLS_LIBS) -L$(DEVKITPRO)/portlibs/switch/lib -lcurl -lz -L$(DEVKITPRO)/libnx/lib -lnx -o $@
+	$(CXX) $(LDFLAGS) $(OBJECTS) $(TLS_LIBS) $(LIBKUMO) -L$(DEVKITPRO)/portlibs/switch/lib -lcurl -lz -L$(DEVKITPRO)/libnx/lib -lnx -o $@
 
 $(TARGET).nso: $(TARGET).elf
 	$(DEVKITPRO)/tools/bin/elf2nso $< $@
@@ -102,7 +98,4 @@ $(TARGET).npdm: bucket.json
 
 clean:
 	rm -rf $(BUILD) $(OUT)
-
-$(BUILD)/aws_signing.o: ../cloud_metadata/sdk/source/aws_signing.cpp
-	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+include $(LIBKUMO_DIR)/consumer.mk

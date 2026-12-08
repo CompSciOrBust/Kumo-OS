@@ -1,3 +1,5 @@
+LIBKUMO_DIR := ../../../libkumo
+LIBKUMO := $(LIBKUMO_DIR)/build/libkumo.a
 # Independent devkitPro/libnx build for the cloud metadata test program.
 # The module's release, debug and audit outputs follow the usual project layout.
 DEVKITPRO ?= /opt/devkitpro
@@ -13,11 +15,9 @@ BUILD := build/native/$(VARIANT)
 OUT := out/nintendo_nx_arm64_armv8a/$(VARIANT)
 TARGET := $(OUT)/cloud_metadata_test
 
-SOURCES := source/cloud_metadata_test_main.cpp \
-    ../../cloud_metadata/sdk/source/client.cpp \
-    ../../cloud_metadata/sdk/source/aws_signing.cpp
-OBJECTS := $(foreach src,$(SOURCES),$(BUILD)/$(subst ../../cloud_metadata/,cloud_metadata/,$(subst ../../common/,common/,$(src))).o)
-INCLUDES := -I../../cloud_metadata/include -I../../cloud_metadata/sdk/include \
+SOURCES := source/cloud_metadata_test_main.cpp
+OBJECTS := $(addprefix $(BUILD)/,$(addsuffix .o,$(SOURCES)))
+INCLUDES := -I../../../libkumo/include -I../../../libkumo/internal/include \
     -I../../common/include -I../../.. -I$(DEVKITPRO)/libnx/include
 
 # Debug and audit use the smaller optimization level; project assertions are
@@ -41,12 +41,12 @@ $(TARGET).npdm: cloud_metadata_test.json
 	@mkdir -p $(OUT)
 	$(NPDMTOOL) $< $@
 
-$(TARGET).elf: $(OBJECTS)
+$(TARGET).elf: $(OBJECTS) $(LIBKUMO)
 	@mkdir -p $(OUT)
-	$(CXX) $(LDFLAGS) $(OBJECTS) -L$(DEVKITPRO)/libnx/lib -lnx -o $@
+	$(CXX) $(LDFLAGS) $(OBJECTS) $(LIBKUMO) -L$(DEVKITPRO)/libnx/lib -lnx -o $@
 
 define compile_source
-$(BUILD)/$(subst ../../cloud_metadata/,cloud_metadata/,$(subst ../../common/,common/,$(1))).o: $(1)
+$(BUILD)/$(1).o: $(1)
 	@mkdir -p $$(dir $$@)
 	$(if $(filter %.cpp,$(1)),$(CXX) $(CXXFLAGS),$(CC) $(CFLAGS)) -MMD -MP -c $$< -o $$@
 endef
@@ -55,3 +55,4 @@ $(foreach src,$(SOURCES),$(eval $(call compile_source,$(src))))
 -include $(OBJECTS:.o=.d)
 clean:
 	rm -rf $(BUILD) $(OUT)
+include $(LIBKUMO_DIR)/consumer.mk

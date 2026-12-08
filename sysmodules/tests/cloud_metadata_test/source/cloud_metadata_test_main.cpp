@@ -1,3 +1,4 @@
+#include <kumo/cloud_metadata.h>
 #include <cloud_metadata/client.hpp>
 #include <cloud_metadata/aws_signing.hpp>
 #include <string>
@@ -93,10 +94,11 @@ int main() {
         ++failures;
     }
 
-    ProviderReply provider{};
+    CloudMetadataProvider provider{};
+    CloudMetadataDetection detection{};
     for (int i = 0; i < 100; ++i) {
-        rc = client::GetProvider(service, provider);
-        if (R_SUCCEEDED(rc) && provider.detection == u32(Detection::Detected))
+        rc = cloudMetadataGetProvider(&provider, &detection);
+        if (R_SUCCEEDED(rc) && detection == CloudMetadataDetected)
             break;
         svcSleepThread(250000000);
     }
@@ -104,105 +106,105 @@ int main() {
         log("[cloud_test] FAIL detect\n");
         ++failures;
     }
-    if (provider.provider == u32(Provider::Gcp) && provider.detection == u32(Detection::Detected)) {
+    if (provider == CloudMetadataGcp && detection == CloudMetadataDetected) {
         log("[cloud_test] PROVIDER GCP\n");
         char buf[8192]{};
-        Output out{};
+        CloudMetadataOutput out{};
 
         struct Check {
-            Field field;
+            CloudMetadataField field;
             const char *expected;
         };
 
-        for (const auto &item : {Check{Field::InstanceId, "123456789"}, Check{Field::InstanceName, "test-vm"},
-                                 Check{Field::PrivateIpv4, "10.1.2.3"}}) {
-            rc = client::GetField(service, item.field, buf, sizeof(buf), out);
-            if (R_FAILED(rc) || out.status || std::string_view(buf, out.bytes_written) != item.expected) {
+        for (const auto &item : {Check{CloudMetadataInstanceId, "123456789"}, Check{CloudMetadataInstanceName, "test-vm"},
+                                 Check{CloudMetadataPrivateIpv4, "10.1.2.3"}}) {
+            rc = cloudMetadataGetField(item.field, buf, sizeof(buf), &out);
+            if (R_FAILED(rc) || std::string_view(buf, out.bytes_written) != item.expected) {
                 log("[cloud_test] FAIL field\n");
                 ++failures;
             }
         }
 
-        rc = client::GetField(service, Field::Zone, buf, sizeof(buf), out);
-        if (R_FAILED(rc) || out.status || std::string_view(buf, out.bytes_written) != "europe-west2-a") {
+        rc = cloudMetadataGetField(CloudMetadataZone, buf, sizeof(buf), &out);
+        if (R_FAILED(rc) || std::string_view(buf, out.bytes_written) != "europe-west2-a") {
             log("[cloud_test] FAIL zone\n");
             ++failures;
         }
 
-        rc = client::GetField(service, Field::Region, buf, sizeof(buf), out);
-        if (R_FAILED(rc) || out.status || std::string_view(buf, out.bytes_written) != "europe-west2") {
+        rc = cloudMetadataGetField(CloudMetadataRegion, buf, sizeof(buf), &out);
+        if (R_FAILED(rc) || std::string_view(buf, out.bytes_written) != "europe-west2") {
             log("[cloud_test] FAIL region\n");
             ++failures;
         }
 
-        rc = client::GetAwsCredentials(auth, buf, sizeof(buf), out);
+        rc = cloudMetadataGetAwsCredentials(buf, sizeof(buf), &out);
         if (R_SUCCEEDED(rc)) {
             log("[cloud_test] FAIL gcp aws credentials\n");
             ++failures;
         }
 
-        rc = client::GetGcpAccessToken(auth, buf, 1, out);
-        if (R_FAILED(rc) || out.status != 1 || out.required_bytes != 10 || out.bytes_written) {
+        rc = cloudMetadataGetGcpAccessToken(buf, 1, &out);
+        if (rc != CLOUD_METADATA_RESULT_BUFFER_TOO_SMALL || out.required_bytes != 10 || out.bytes_written) {
             log("[cloud_test] FAIL small\n");
             ++failures;
         }
 
-        rc = client::GetGcpAccessToken(auth, buf, sizeof(buf), out);
-        if (R_FAILED(rc) || out.status || std::string_view(buf, out.bytes_written) != "test-token" ||
-            out.extra < 1) {
+        rc = cloudMetadataGetGcpAccessToken(buf, sizeof(buf), &out);
+        if (R_FAILED(rc) || std::string_view(buf, out.bytes_written) != "test-token" ||
+            out.remaining_lifetime_seconds < 1) {
             log("[cloud_test] FAIL token\n");
             ++failures;
         }
-    } else if (provider.provider == u32(Provider::Aws) && provider.detection == u32(Detection::Detected)) {
+    } else if (provider == CloudMetadataAws && detection == CloudMetadataDetected) {
         log("[cloud_test] PROVIDER AWS\n");
         char b[32]{};
-        Output out{};
+        CloudMetadataOutput out{};
 
         struct Check {
-            Field field;
+            CloudMetadataField field;
             const char *expected;
         };
 
-        for (const auto &item : {Check{Field::InstanceId, "i-test"},
-                                 Check{Field::InstanceName, "aws-test-vm"}, Check{Field::Zone, "eu-west-2a"},
-                                 Check{Field::Region, "eu-west-2"}, Check{Field::PrivateIpv4, "10.2.3.4"}}) {
-            rc = client::GetField(service, item.field, b, sizeof(b), out);
-            if (R_FAILED(rc) || out.status || std::string_view(b, out.bytes_written) != item.expected) {
+        for (const auto &item : {Check{CloudMetadataInstanceId, "i-test"},
+                                 Check{CloudMetadataInstanceName, "aws-test-vm"}, Check{CloudMetadataZone, "eu-west-2a"},
+                                 Check{CloudMetadataRegion, "eu-west-2"}, Check{CloudMetadataPrivateIpv4, "10.2.3.4"}}) {
+            rc = cloudMetadataGetField(item.field, b, sizeof(b), &out);
+            if (R_FAILED(rc) || std::string_view(b, out.bytes_written) != item.expected) {
                 log("[cloud_test] FAIL aws field\n");
                 ++failures;
             }
         }
 
-        rc = client::GetAwsCredentials(auth, b, 1, out);
-        if (R_FAILED(rc) || out.status != 1 || out.required_bytes <= 1 || out.bytes_written) {
+        rc = cloudMetadataGetAwsCredentials(b, 1, &out);
+        if (rc != CLOUD_METADATA_RESULT_BUFFER_TOO_SMALL || out.required_bytes <= 1 || out.bytes_written) {
             log("[cloud_test] FAIL aws credentials small buffer\n");
             ++failures;
         }
         char credentials[4096]{};
-        rc = client::GetAwsCredentials(auth, credentials, sizeof(credentials), out);
-        if (R_FAILED(rc) || out.status || !out.extra ||
+        rc = cloudMetadataGetAwsCredentials(credentials, sizeof(credentials), &out);
+        if (R_FAILED(rc) || !out.remaining_lifetime_seconds ||
             std::string_view(credentials, out.bytes_written).find("AKIDEXAMPLE") == std::string_view::npos) {
             log("[cloud_test] FAIL aws credentials\n");
             ++failures;
         }
 
-        rc = client::GetAwsCredentials(auth, credentials, sizeof(credentials), out);
-        if (R_FAILED(rc) || out.status || !out.extra) {
+        rc = cloudMetadataGetAwsCredentials(credentials, sizeof(credentials), &out);
+        if (R_FAILED(rc) || !out.remaining_lifetime_seconds) {
             log("[cloud_test] FAIL aws credentials cache\n");
             ++failures;
         }
 
-        rc = client::GetGcpAccessToken(auth, b, sizeof(b), out);
+        rc = cloudMetadataGetGcpAccessToken(b, sizeof(b), &out);
         if (R_SUCCEEDED(rc)) {
             log("[cloud_test] FAIL aws token\n");
             ++failures;
         }
-    } else if (provider.provider == u32(Provider::Other) &&
-               provider.detection == u32(Detection::Inconclusive)) {
+    } else if (provider == CloudMetadataOther &&
+               detection == CloudMetadataInconclusive) {
         log("[cloud_test] PROVIDER OTHER\n");
         char b[32]{};
-        Output out{};
-        rc = client::GetGcpAccessToken(auth, b, sizeof(b), out);
+        CloudMetadataOutput out{};
+        rc = cloudMetadataGetGcpAccessToken(b, sizeof(b), &out);
         if (R_SUCCEEDED(rc)) {
             log("[cloud_test] FAIL other token\n");
             ++failures;
@@ -235,19 +237,24 @@ int main() {
             log("[cloud_test] FAIL cld:set invalid key\n");
             ++failures;
         }
-        if (provider.detection == u32(Detection::Detected)) {
+        if (detection == CloudMetadataDetected) {
+            CloudMetadataOutput setting{};
             constexpr std::string_view expected = "test-bucket";
-            rc = client::GetSetting(settings, "UPLOADS_BUCKET", value, 1, out);
-            if (R_FAILED(rc) || out.status != 1 || out.required_bytes != expected.size() || out.bytes_written) {
+            rc = cloudMetadataGetSetting("UPLOADS_BUCKET", value, expected.size(), &setting);
+            if (rc != CLOUD_METADATA_RESULT_BUFFER_TOO_SMALL ||
+                setting.required_bytes != expected.size() + 1 || setting.bytes_written) {
                 log("[cloud_test] FAIL cld:set small buffer\n");
                 ++failures;
             }
-            rc = client::GetSetting(settings, "UPLOADS_BUCKET", value, sizeof(value), out);
-            if (R_FAILED(rc) || out.status || std::string_view(value, out.bytes_written) != expected) {
+            value[expected.size()] = '!';
+            rc = cloudMetadataGetSetting("UPLOADS_BUCKET", value, expected.size() + 1, &setting);
+            if (R_FAILED(rc) || setting.bytes_written != expected.size() ||
+                setting.required_bytes != expected.size() + 1 || value[expected.size()] != '\0' ||
+                std::string_view(value, setting.bytes_written) != expected) {
                 log("[cloud_test] FAIL cld:set value\n");
                 ++failures;
             }
-            rc = client::GetSetting(settings, "MISSING_SETTING", value, sizeof(value), out);
+            rc = cloudMetadataGetSetting("MISSING_SETTING", value, sizeof(value), &setting);
             if (rc != failed(Error::NotFound)) {
                 log("[cloud_test] FAIL cld:set missing key\n");
                 ++failures;

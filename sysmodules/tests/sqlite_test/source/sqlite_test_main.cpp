@@ -1,4 +1,5 @@
 #include <sqlite/client.hpp>
+#include <kumo/sqlite.h>
 #include <cstdio>
 #include <cstring>
 
@@ -26,6 +27,7 @@ void Check(const char *name, bool ok) {
     char text[200]; int n = std::snprintf(text, sizeof(text), "[sqlite_test] %s %s\n", ok ? "PASS" : "FAIL", name);
     svcOutputDebugString(text, n);
 }
+#ifdef HORIZON_SQLITE_CRASH_TEST
 OpenResult OpenExisting(Service *s, const char *path) {
     OpenResult out{};
     if (R_FAILED(sqlite::client::OpenExisting(*s, path, out))) out.status = -1;
@@ -36,6 +38,7 @@ OpenResult Create(Service *s, const char *path) {
     if (R_FAILED(sqlite::client::Create(*s, path, out))) out.status = -1;
     return out;
 }
+#endif
 #ifndef HORIZON_SQLITE_CRASH_TEST
 int Memory(Service *s) {
     s32 status = -1;
@@ -53,6 +56,26 @@ QueryResult Query(Service *s, const char *sql, unsigned char *data, size_t size)
     return out;
 }
 void Close(Service *s) { serviceClose(s); svcSleepThread(100000000); }
+
+#ifndef HORIZON_SQLITE_CRASH_TEST
+OpenResult OpenExisting(SqliteDatabase *db, const char *path) {
+    SqliteOpenResult out{};
+    const auto rc = sqliteOpenExisting(path, db, &out);
+    return {R_FAILED(rc) ? -1 : out.status, static_cast<OpenReason>(out.reason), out.filesystem_result};
+}
+OpenResult Create(SqliteDatabase *db, const char *path) {
+    SqliteOpenResult out{};
+    const auto rc = sqliteCreate(path, db, &out);
+    return {R_FAILED(rc) ? -1 : out.status, static_cast<OpenReason>(out.reason), out.filesystem_result};
+}
+QueryResult Query(SqliteDatabase *db, const char *sql, unsigned char *data, size_t size) {
+    SqliteQueryResult out{};
+    const auto rc = sqliteExecute(db, sql, data, size, &out);
+    return {R_FAILED(rc) ? -1 : out.status, static_cast<u32>(out.bytes_written), out.row_count,
+            out.truncated ? sqlite::ResultsTruncated : 0};
+}
+void Close(SqliteDatabase *db) { sqliteClose(db); svcSleepThread(100000000); }
+#endif
 
 #ifdef HORIZON_SQLITE_CRASH_TEST
 void CheckCreateRetry(FsFileSystem *sd) {
@@ -133,7 +156,8 @@ void CheckQueryOutput(Service *s) {
           rows.Next(row) == ReadResult::End);
 }
 
-bool EnforcesForeignKeys(Service *s) {
+template <typename Database>
+bool EnforcesForeignKeys(Database *s) {
     unsigned char data[64]{};
     if (Query(s, "BEGIN", data, sizeof(data)).status != Ok) return false;
     const bool enforced =
@@ -206,28 +230,70 @@ int main() {
 }
 #else
 int main() {
-    Service a{}, b{}, c{}; unsigned char data[256]{};
+    Service raw{};
+    SqliteDatabase a{}, b{}, c{};
+    unsigned char data[256]{};
     FsFileSystem sd{};
     if (R_FAILED(fsOpenSdCardFileSystem(&sd))) { Check("mount SD filesystem", false); return 1; }
-    if (R_FAILED(Connect(a))) { Check("connect", false); return 1; }
+    if (R_FAILED(Connect(raw))) { Check("connect", false); return 1; }
     u32 version = 0;
-    Check("read SQLite version", R_SUCCEEDED(GetVersion(a, version)) && version >= 3000000);
-    auto q = Query(&a, "SELECT 1", data, sizeof(data));
+    Check("read SQLite version", R_SUCCEEDED(sqliteGetVersion(&version)) && version >= 3000000);
+    auto q = Query(&raw, "SELECT 1", data, sizeof(data));
     Check("SQL requires explicit database", q.status == Misuse);
-    Check("explicit memory open", Memory(&a) == Ok);
-    CheckQueryOutput(&a);
+    Check("explicit memory open", Memory(&raw) == Ok);
+    CheckQueryOutput(&raw);
     CheckMalformedOutput();
-    Check("memory enforces foreign keys", EnforcesForeignKeys(&a));
-    Check("second selection rejected", Memory(&a) == Misuse);
-    q = Query(&a, "CREATE TABLE t(v)", data, sizeof(data));
+    Check("memory enforces foreign keys", EnforcesForeignKeys(&raw));
+    Check("second selection rejected", Memory(&raw) == Misuse);
+    q = Query(&raw, "CREATE TABLE t(v)", data, sizeof(data));
     Check("memory SQL", q.status == Ok);
-    Close(&a);
-    Check("reconnect", R_SUCCEEDED(Connect(a)));
-    Check("open fresh memory", Memory(&a) == Ok);
+    Close(&raw);
+    SqliteOpenResult memory{};
+    Check("open fresh memory", R_SUCCEEDED(sqliteOpenMemory(&a, &memory)) && memory.status == Ok);
     q = Query(&a, "SELECT * FROM t", data, sizeof(data));
     Check("memory is private", q.status != Ok);
+
+    SqliteScalarResult scalar{};
+    s64 integer = 0;
+    double real = 0;
+    bool boolean = false;
+    char text_value[4]{};
+    unsigned char blob[3]{};
+    Check("scalar integer", R_SUCCEEDED(sqliteQueryInteger(&a, "SELECT 42", &integer, &scalar)) &&
+          scalar.status == SqliteScalarOk && integer == 42);
+    Check("scalar float", R_SUCCEEDED(sqliteQueryFloat(&a, "SELECT 1.5", &real, &scalar)) &&
+          scalar.status == SqliteScalarOk && real == 1.5);
+    Check("scalar boolean", R_SUCCEEDED(sqliteQueryBool(&a, "SELECT TRUE", &boolean, &scalar)) &&
+          scalar.status == SqliteScalarOk && boolean);
+    Check("scalar text is terminated", R_SUCCEEDED(sqliteQueryText(&a, "SELECT 'abc'", text_value, sizeof(text_value), &scalar)) &&
+          scalar.status == SqliteScalarOk && scalar.bytes_written == 3 && std::memcmp(text_value, "abc", sizeof(text_value)) == 0);
+    Check("scalar blob preserves zeros", R_SUCCEEDED(sqliteQueryBlob(&a, "SELECT X'4100FF'", blob, sizeof(blob), &scalar)) &&
+          scalar.status == SqliteScalarOk && scalar.bytes_written == 3 && blob[0] == 0x41 && blob[1] == 0 && blob[2] == 0xff);
+    Check("scalar short text buffer", R_SUCCEEDED(sqliteQueryText(&a, "SELECT 'abcd'", text_value, sizeof(text_value), &scalar)) &&
+          scalar.status == SqliteScalarBufferTooSmall && std::memcmp(text_value, "abc", sizeof(text_value)) == 0);
+    Check("scalar no row", R_SUCCEEDED(sqliteQueryInteger(&a, "SELECT 1 WHERE 0", &integer, &scalar)) &&
+          scalar.status == SqliteScalarNoRow);
+    Check("scalar NULL", R_SUCCEEDED(sqliteQueryInteger(&a, "SELECT NULL", &integer, &scalar)) &&
+          scalar.status == SqliteScalarNull);
+    Check("scalar type mismatch", R_SUCCEEDED(sqliteQueryInteger(&a, "SELECT '42'", &integer, &scalar)) &&
+          scalar.status == SqliteScalarTypeMismatch);
+    Check("scalar rejects non-boolean integer", R_SUCCEEDED(sqliteQueryBool(&a, "SELECT 2", &boolean, &scalar)) &&
+          scalar.status == SqliteScalarInvalidValue);
+    Check("scalar detects a truncated second row",
+          R_SUCCEEDED(sqliteQueryInteger(&a, "SELECT 1 UNION ALL SELECT zeroblob(256)", &integer, &scalar)) &&
+          scalar.status == SqliteScalarMultipleRows);
+    Check("scalar wrong column count", R_SUCCEEDED(sqliteQueryInteger(&a, "SELECT 1, 2", &integer, &scalar)) &&
+          scalar.status == SqliteScalarWrongColumnCount);
+    Check("scalar preserves SQLite error", R_SUCCEEDED(sqliteQueryInteger(&a, "SELECT * FROM t", &integer, &scalar)) &&
+          scalar.status == SqliteScalarQueryFailed && scalar.sqlite_status != Ok);
+    Check("create scalar write fixture", Query(&a, "CREATE TABLE scalar_writes(id INTEGER)", data, sizeof(data)).status == Ok);
+    Check("scalar oversized result", R_SUCCEEDED(sqliteQueryBlob(&a,
+          "INSERT INTO scalar_writes VALUES (1) RETURNING zeroblob(256)", blob, sizeof(blob), &scalar)) &&
+          scalar.status == SqliteScalarBufferTooSmall);
+    Check("scalar oversized result executes once",
+          R_SUCCEEDED(sqliteQueryInteger(&a, "SELECT count(*) FROM scalar_writes", &integer, &scalar)) &&
+          scalar.status == SqliteScalarOk && integer == 1);
     Close(&a);
-    Check("connect persistent", R_SUCCEEDED(Connect(a)));
     auto r = OpenExisting(&a, "sdmc:/sqlite-test-missing.db");
     Check("open missing reports missing", r.status == CantOpen && r.reason == OpenReason::NotFound);
     r = Create(&a, "sdmc:/../invalid.db");
@@ -254,7 +320,6 @@ int main() {
         q = Query(&a, "INSERT INTO persisted VALUES(42)", data, sizeof(data));
         Check("insert persistent row", q.status == Ok);
     }
-    Check("connect second session", R_SUCCEEDED(Connect(b)));
     constexpr char alias[FS_MAX_PATH] = "/SQLITE~1/SQLITE~1.DB";
     FsDirEntryType type_on_disk{};
     Check("filesystem accepts FAT aliases", R_SUCCEEDED(fsFsGetEntryType(&sd, alias, &type_on_disk)) &&
@@ -270,7 +335,6 @@ int main() {
     constexpr char rejected_create[FS_MAX_PATH] = "/sqlite-test-directory/alias-create.db";
     Check("rejected create leaves no file", fsFsGetEntryType(&sd, rejected_create, &type_on_disk) == MAKERESULT(2, 1));
     Check("second session opens the stored path after rejected aliases", OpenExisting(&b, path).status == Ok);
-    Check("connect third session", R_SUCCEEDED(Connect(c)));
     Check("third session opens the same database", OpenExisting(&c, path).status == Ok);
     Check("reader begins transaction", Query(&b, "BEGIN", data, sizeof(data)).status == Ok);
     Check("reader acquires shared lock", Query(&b, "SELECT value FROM persisted", data, sizeof(data)).status == Ok);
@@ -298,16 +362,21 @@ int main() {
               std::memcmp(data + 12, "42", 2) == 0);
     Check("end transaction after disconnect", Query(&c, "ROLLBACK", data, sizeof(data)).status == Ok);
     Close(&c);
-    Check("connect after close", R_SUCCEEDED(Connect(a)));
     r = Create(&a, path);
     Check("create existing does not overwrite", r.status == CantOpen && r.reason == OpenReason::AlreadyExists);
     r = OpenExisting(&a, path);
     Check("reopen after close", r.status == Ok);
     std::memset(data, 0, sizeof(data));
-    q = Query(&a, "SELECT value FROM persisted", data, sizeof(data));
-    u32 cols=0, type=0, len=0;
-    std::memcpy(&cols, data, 4); std::memcpy(&type, data + 4, 4); std::memcpy(&len, data + 8, 4);
-    Check("persisted row survives reopen", q.status == Ok && q.row_count == 1 && cols == 1 && type == 1 && len == 2 && !std::memcmp(data + 12, "42", 2));
+    SqliteQueryResult result{};
+    const Result fetched = sqliteExecute(&a, "SELECT value FROM persisted", data, sizeof(data), &result);
+    auto rows = sqliteReadRows(data, sizeof(data), &result);
+    SqliteRow row{};
+    SqliteColumn column{};
+    s64 value = 0;
+    Check("persisted row survives reopen", R_SUCCEEDED(fetched) && result.status == Ok &&
+          result.row_count == 1 && sqliteNextRow(&rows, &row) == SqliteReadRow &&
+          row.column_count == 1 && sqliteNextColumn(&row, &column) &&
+          sqliteColumnGetInteger(&column, &value) && value == 42);
     Check("begin transaction after reopen", Query(&a, "BEGIN", data, sizeof(data)).status == Ok);
     Check("write after reopen", Query(&a, "UPDATE persisted SET value=99", data, sizeof(data)).status == Ok);
     constexpr char journal[FS_MAX_PATH] = "/sqlite-test-directory/sqlite-integration-test.db-journal";

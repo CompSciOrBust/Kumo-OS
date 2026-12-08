@@ -1,5 +1,6 @@
 #include <kumo/cloud/credential_secret.hpp>
-#include <secrets/client.hpp>
+#include <kumo/secrets.hpp>
+#include <secrets/protocol.hpp>
 
 namespace kumo::cloud {
 namespace {
@@ -22,19 +23,19 @@ bool LoadSecret(std::string_view alias, std::size_t capacity, Parse parse) {
     const auto deadline = Now() + StartupTimeout;
     while (Now() < deadline) {
         if (SecretsPortPresent()) {
-            Service root{};
-            if (R_FAILED(secrets::client::Connect(root)))
-                break;
-            secrets::ReadReply reply{};
-            auto buffer = std::as_writable_bytes(std::span(bytes));
-            const auto now = Now();
-            const Result result = now < deadline
-                ? secrets::client::GetSecret(root, alias, buffer, reply, deadline - now)
-                : MAKERESULT(secrets::ResultModule, static_cast<u32>(secrets::Status::Expired));
-            serviceClose(&root);
-            if (R_SUCCEEDED(result) && reply.status == secrets::Status::Ok) {
-                const bool loaded = reply.size && reply.size <= capacity &&
-                                    parse(std::string_view(bytes.data(), reply.size));
+            kumo::SecretRequest request;
+            Result result = request.BeginGet(alias);
+            SecretReadResult reply{};
+            if (R_SUCCEEDED(result)) {
+                const auto now = Now();
+                result = now < deadline
+                    ? request.Wait(std::chrono::nanoseconds(deadline - now))
+                    : MAKERESULT(secrets::ResultModule, static_cast<u32>(secrets::Status::Expired));
+                if (R_SUCCEEDED(result))
+                    result = request.ReadInto(std::as_writable_bytes(std::span(bytes)), reply);
+            }
+            if (R_SUCCEEDED(result) && reply.status == SecretsOk) {
+                const bool loaded = reply.bytes_written && parse(std::string_view(bytes.data(), reply.bytes_written));
                 EraseSecret(bytes);
                 return loaded;
             }
@@ -42,7 +43,7 @@ bool LoadSecret(std::string_view alias, std::size_t capacity, Parse parse) {
             if (R_FAILED(result) && result != MAKERESULT(secrets::ResultModule,
                                                         static_cast<u32>(secrets::Status::Busy)))
                 break;
-            if (R_SUCCEEDED(result) && reply.status != secrets::Status::Unavailable)
+            if (R_SUCCEEDED(result) && reply.status != SecretsUnavailable)
                 break;
         }
         const auto now = Now();

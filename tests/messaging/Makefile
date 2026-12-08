@@ -2,8 +2,8 @@ CXX ?= c++
 ROOT := ../..
 SOURCE := $(ROOT)/sysmodules/messaging/source
 BUILD ?= /tmp/horizon-messaging-tests
-CPPFLAGS := -Istubs -I$(SOURCE) -I$(ROOT)/sysmodules/messaging/include -I$(ROOT)/sysmodules/common/include \
- -I$(ROOT)/sysmodules/cloud_metadata/include -I$(ROOT)/sysmodules/cloud_metadata/sdk/include \
+CPPFLAGS := -I$(ROOT)/libkumo/internal/include -Istubs -I$(SOURCE) -I$(ROOT)/sysmodules/messaging/include -I$(ROOT)/sysmodules/common/include \
+ -I$(ROOT)/sysmodules/cloud_metadata/include -I$(ROOT)/libkumo/include \
  -isystem $(ROOT)/vendor/rapidjson/include
 CXXFLAGS := -std=c++23 -Wall -Wextra -Werror -Wno-deprecated-declarations
 .PHONY: test

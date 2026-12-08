@@ -24,7 +24,7 @@ TLS_FLAGS := -DMBEDTLS_USER_CONFIG_FILE=\"gateway_mbedtls_config.h\" \
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
 OPTIMIZATION := $(if $(filter release,$(VARIANT)),-O2,-Os)
 COMMON_FLAGS := $(ARCH) $(OPTIMIZATION) -g -fPIE -ffunction-sections -fdata-sections -D__SWITCH__ -D_GNU_SOURCE
-CXXFLAGS := $(COMMON_FLAGS) -Iinclude -Isdk/include -I../common/include -I$(DEVKITPRO)/libnx/include \
+CXXFLAGS := $(COMMON_FLAGS) -Iinclude -I../../libkumo/include -I../common/include -I$(DEVKITPRO)/libnx/include \
     -isystem ../../vendor/rapidjson/include $(TLS_INCLUDES) $(TLS_FLAGS) \
     -Wall -Wextra -Werror -Wno-missing-field-initializers -std=gnu++23 -fno-rtti -fno-exceptions
 LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,now

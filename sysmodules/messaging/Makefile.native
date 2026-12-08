@@ -1,3 +1,5 @@
+LIBKUMO_DIR := ../../libkumo
+LIBKUMO := $(LIBKUMO_DIR)/build/libkumo.a
 DEVKITPRO ?= /opt/devkitpro
 TOOLCHAIN := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 CXX := $(TOOLCHAIN)g++
@@ -21,15 +23,15 @@ TLS_LIB := $(TLS_BUILD)/tf-psa-crypto/core/libtfpsacrypto.a
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
 CXXFLAGS := $(ARCH) -O2 -g -fPIE -ffunction-sections -fdata-sections \
     $(TLS_INCLUDES) $(TLS_FLAGS) -D__SWITCH__ -D_GNU_SOURCE -DCURL_STATICLIB \
-    -Iinclude -I../common/include -I../api_gateway/sdk/include \
-    -I../secrets/include -I../secrets/sdk/include -I../cloud_metadata/include -I../cloud_metadata/sdk/include \
+    -Iinclude -I../common/include -I../../libkumo/include -I../../libkumo/internal/include \
+    -I../secrets/include -I../cloud_metadata/include \
     -I$(DEVKITPRO)/portlibs/switch/include -I$(DEVKITPRO)/libnx/include \
     -isystem ../../vendor/rapidjson/include -std=gnu++23 -fno-exceptions -fno-rtti \
     -Wall -Wextra -Werror -Wno-missing-field-initializers
 LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,now
 SOURCES := $(wildcard source/*.cpp)
 OBJECTS := $(patsubst source/%.cpp,$(BUILD)/%.o,$(SOURCES)) \
-    $(BUILD)/object_server.o $(BUILD)/object_workers.o $(BUILD)/cloud_client.o $(BUILD)/aws_signing.o $(BUILD)/secrets_client.o $(BUILD)/agw_client.o
+    $(BUILD)/object_server.o $(BUILD)/object_workers.o
 CLOUD_SOURCES := config_settings credential_secret google_auth google_credentials google_signer google_token
 OBJECTS += $(addprefix $(BUILD)/cloud-,$(addsuffix .o,$(CLOUD_SOURCES)))
 .PHONY: all clean
@@ -51,22 +53,10 @@ $(BUILD)/object_server.o: ../common/source/ipc/kumo_ipc_object_server.cpp
 $(BUILD)/object_workers.o: ../common/source/ipc/kumo_ipc_object_workers.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
-$(BUILD)/secrets_client.o: ../secrets/sdk/source/client.cpp
-	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/cloud_client.o: ../cloud_metadata/sdk/source/client.cpp
-	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
-$(BUILD)/aws_signing.o: ../cloud_metadata/sdk/source/aws_signing.cpp
-	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
-$(BUILD)/agw_client.o: ../api_gateway/sdk/source/client.cpp
-	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
-$(TARGET).elf: $(OBJECTS) $(TLS_STAMP)
+$(TARGET).elf: $(OBJECTS) $(TLS_STAMP) $(LIBKUMO)
 	@mkdir -p $(OUT)
-	$(CXX) $(LDFLAGS) $(OBJECTS) $(TLS_BUILD)/library/libmbedx509.a $(TLS_LIB) -L$(DEVKITPRO)/portlibs/switch/lib -lcurl -lz \
+	$(CXX) $(LDFLAGS) $(OBJECTS) $(TLS_BUILD)/library/libmbedx509.a $(TLS_LIB) $(LIBKUMO) -L$(DEVKITPRO)/portlibs/switch/lib -lcurl -lz \
 	    -L$(DEVKITPRO)/libnx/lib -lnx -o $@
 $(TARGET).nso: $(TARGET).elf
 	$(DEVKITPRO)/tools/bin/elf2nso $< $@
@@ -76,3 +66,4 @@ $(TARGET).npdm: messaging.json
 -include $(OBJECTS:.o=.d)
 clean:
 	rm -rf $(BUILD) $(OUT)
+include $(LIBKUMO_DIR)/consumer.mk

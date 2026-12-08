@@ -1,0 +1,75 @@
+DEVKITPRO ?= /opt/devkitpro
+export DEVKITPRO
+DEVKITA64 ?= $(DEVKITPRO)/devkitA64
+TOOLCHAIN := $(DEVKITA64)/bin/aarch64-none-elf-
+HORIZON_MODULE_KIND := program
+VARIANT ?= release
+BUILD := build/native/$(VARIANT)
+OUT := out/nintendo_nx_arm64_armv8a/$(VARIANT)
+TARGET := $(OUT)/devtools
+ROOT := ../..
+LIBRARIES := $(ROOT)/build/tinycc/libtcc.a $(ROOT)/build/elf2nso/libelf2nso.a \
+    $(ROOT)/build/devtools/libdevtools-nca.a $(ROOT)/build/npdmtool/libnpdmtool.a
+LD_CACHE_KEY := $(shell { git -C $(ROOT) rev-parse :vendor/binutils; \
+    printf '%s\n' '$(TOOLCHAIN)'; $(TOOLCHAIN)gcc -dumpfullversion; } | shasum -a 256 | cut -d ' ' -f 1)
+LD_CORE := $(ROOT)/build/devtools/gnu-ld/$(LD_CACHE_KEY)/ld-core.o
+OBJECTS := $(addprefix $(BUILD)/,main.o ld-job.o ld-sdk.o kumo_ipc_object_server.o kumo_ipc_object_workers.o)
+INCLUDES := -I$(ROOT)/libkumo/include -I$(ROOT)/libkumo/internal/include -Ielf2nso/include -Inpdmtool/include -Inca -Ibinutils \
+    -I$(ROOT)/vendor/tinycc -I../common/include -I$(DEVKITPRO)/libnx/include
+ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
+CXXFLAGS := $(ARCH) -O2 -g -fPIE -ffunction-sections -fdata-sections -D__SWITCH__ \
+    -std=gnu++23 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wno-missing-field-initializers -MMD -MP $(INCLUDES)
+CFLAGS := $(ARCH) -O2 -g -fPIE -ffunction-sections -fdata-sections -D__SWITCH__ \
+    -Wall -Wextra -Werror -MMD -MP $(INCLUDES)
+LDFLAGS := -specs=$(BUILD)/switch.specs $(ARCH) -fPIE -Wl,-z,relro,-z,now
+
+.PHONY: all libraries romfs-sdk
+all: $(TARGET).nso $(TARGET).npdm romfs-sdk
+
+libraries:
+	$(MAKE) -C $(ROOT) devtools-libs
+
+$(LIBRARIES): libraries
+
+$(BUILD)/main.o: source/main.cpp Makefile.native
+	mkdir -p $(BUILD)
+	$(TOOLCHAIN)g++ $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/%.o: ../common/source/ipc/%.cpp Makefile.native
+	mkdir -p $(BUILD)
+	$(TOOLCHAIN)g++ $(CXXFLAGS) -c $< -o $@
+
+$(LD_CORE): $(ROOT)/scripts/build-gnu-ld.sh binutils/link-core.sh binutils/objects.txt \
+    $(wildcard binutils/patches/*.patch) $(ROOT)/vendor/binutils/ld/ldmain.c $(ROOT)/.gitmodules
+	cd $(ROOT) && bash scripts/build-gnu-ld.sh "$(abspath $(@D))"
+
+$(BUILD)/switch.ld: binutils/state_script.py $(DEVKITPRO)/libnx/switch.ld
+	mkdir -p $(BUILD)
+	python3 $^ $@.tmp
+	mv -f $@.tmp $@
+
+$(BUILD)/switch.specs: $(BUILD)/switch.ld $(DEVKITPRO)/libnx/switch.specs
+	sed 's|%:getenv(DEVKITPRO /libnx/switch.ld)|$(abspath $<)|' $(word 2,$^) > $@.tmp
+	mv -f $@.tmp $@
+
+$(BUILD)/ld-%.o: binutils/%.c Makefile.native
+	mkdir -p $(BUILD)
+	$(TOOLCHAIN)gcc $(CFLAGS) -c $< -o $@
+
+$(TARGET).elf: $(OBJECTS) $(LIBRARIES) $(LD_CORE) $(BUILD)/switch.specs
+	mkdir -p $(OUT)
+	$(TOOLCHAIN)g++ $(LDFLAGS) $(filter-out %.specs,$^) -L$(DEVKITPRO)/libnx/lib -lnx -lm -o $@
+
+$(TARGET).nso: $(TARGET).elf
+	$(DEVKITPRO)/tools/bin/elf2nso $< $@
+
+$(TARGET).npdm: devtools.json
+	mkdir -p $(OUT)
+	$(DEVKITPRO)/tools/bin/npdmtool $< $@
+
+romfs-sdk:
+	$(MAKE) -C $(ROOT)/libkumo
+	mkdir -p build
+	cd $(ROOT) && bash scripts/stage-devtools-sdk.sh
+
+-include $(OBJECTS:.o=.d)

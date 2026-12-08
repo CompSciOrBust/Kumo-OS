@@ -1,0 +1,11 @@
+--- a/ld/ldmain.c
++++ b/ld/ldmain.c
+@@ -575,7 +575,7 @@
+ }
+ 
+ int
+-main (int argc, char **argv)
++kumo_ld_main (int argc, char **argv)
+ {
+   char *emulation;
+   long start_time = get_run_time ();

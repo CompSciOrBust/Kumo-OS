@@ -1,0 +1,10 @@
+--- a/bfd/bfd.c
++++ b/bfd/bfd.c
+@@ -722,6 +722,7 @@
+ #define EXIT_FAILURE 1
+ #endif
+ 
++#undef TLS /* Kumo serializes BFD and snapshots its writable state. */
+ #ifdef TLS
+ #define THREAD_LOCAL TLS
+ #else

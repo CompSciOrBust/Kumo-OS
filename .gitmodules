@@ -14,3 +14,12 @@
 [submodule "vendor/uacpi"]
 	path = vendor/uacpi
 	url = https://github.com/uACPI/uACPI.git
+[submodule "vendor/tinycc"]
+	path = vendor/tinycc
+	url = https://github.com/TinyCC/tinycc.git
+[submodule "vendor/switch-tools"]
+	path = vendor/switch-tools
+	url = https://github.com/switchbrew/switch-tools.git
+[submodule "vendor/binutils"]
+	path = vendor/binutils
+	url = https://github.com/RTEMS/sourceware-mirror-binutils-gdb.git

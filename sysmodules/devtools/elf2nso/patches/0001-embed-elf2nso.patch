@@ -1,0 +1,340 @@
+--- a/src/elf2nso.c
++++ b/src/elf2nso.c
+@@ -3,7 +3,10 @@
+ #include <stdlib.h>
+ #include <stdint.h>
+ #include <string.h>
++#include <limits.h>
++#include <stdbool.h>
+ #include <lz4.h>
++#include "elf2nso.h"
+ #include "sha256.h"
+ #include "elf64.h"
+ 
+@@ -24,171 +27,195 @@
+     u8  Magic[4];
+     u32 Unk1;
+     u32 Unk2;
+-    u32 Unk3;
++    u32 Flags;
+     NsoSegment Segments[3];
+     u8  BuildId[0x20];
+-    u32 CompSz[3];
++    u32 StoredSz[3];
+     u8  Padding[0x24];
+     u64 Unk4;
+     u64 Unk5;
+-    Sha2Hash Hashes[3];    
++    Sha2Hash Hashes[3];
+ } NsoHeader;
+ 
+-uint8_t* ReadEntireFile(const char* fn, size_t* len_out) {
+-    FILE* fd = fopen(fn, "rb");
+-    if (fd == NULL)
+-        return NULL;
++_Static_assert(sizeof(NsoHeader) == 0x100, "invalid NSO header layout");
+ 
+-    fseek(fd, 0, SEEK_END);
+-    size_t len = ftell(fd);
+-    fseek(fd, 0, SEEK_SET);
++static bool in_range(u64 offset, u64 size, u64 limit)
++{
++    return offset <= limit && size <= limit - offset;
++}
+ 
+-    uint8_t* buf = malloc(len);
+-    if (buf == NULL) {
+-        fclose(fd);
+-        return NULL;
+-    }
+-
+-    size_t rc = fread(buf, 1, len, fd);
+-    if (rc != len) {
+-        fclose(fd);
+-        free(buf);
+-        return NULL;
+-    }
+-
+-    *len_out = len;
+-    return buf;
++static bool read_at(FILE *file, u64 offset, void *buffer, size_t size)
++{
++    return offset <= LONG_MAX && fseek(file, (long)offset, SEEK_SET) == 0 &&
++           fread(buffer, 1, size, file) == size;
+ }
+ 
+-int main(int argc, char* argv[]) {
+-    if (argc != 3) {
+-        fprintf(stderr, "%s <elf-file> <nso-file>\n", argv[0]);
+-        return EXIT_FAILURE;
+-    }
++static Elf2NsoResult read_segments(FILE *input, const Elf64_Ehdr *elf, u64 size,
++                                  size_t max_size, Elf64_Phdr segments[3])
++{
++    static const u32 permissions[] = {PF_R | PF_X, PF_R, PF_R | PF_W};
++    unsigned count = 0;
++    u64 previous_end = 0;
++    u64 output_size = sizeof(NsoHeader);
+ 
+-    NsoHeader nso_hdr;
+-    memset(&nso_hdr, 0, sizeof(nso_hdr));
+-    memcpy(nso_hdr.Magic, "NSO0", 4);
+-    nso_hdr.Unk3 = 0x3f;
++    for (unsigned i = 0; i < elf->e_phnum; i++) {
++        Elf64_Phdr segment;
++        if (!read_at(input, elf->e_phoff + i * sizeof(segment), &segment, sizeof(segment)))
++            return ELF2NSO_IO_ERROR;
++        if (segment.p_type == PT_INTERP)
++            return ELF2NSO_INVALID_ELF;
++        if (segment.p_type != PT_LOAD)
++            continue;
+ 
+-    if (sizeof(NsoHeader) != 0x100) {
+-        fprintf(stderr, "Bad compile environment!\n");
+-        return EXIT_FAILURE;
+-    }
++        if (count == 3 || segment.p_flags != permissions[count] ||
++            (segment.p_vaddr & 0xfff) != 0 || segment.p_vaddr < previous_end ||
++            (count == 0 && (segment.p_vaddr != elf->e_entry || segment.p_filesz == 0)) ||
++            segment.p_filesz > segment.p_memsz ||
++            (count != 2 && segment.p_filesz != segment.p_memsz) ||
++            !in_range(segment.p_offset, segment.p_filesz, size) ||
++            !in_range(segment.p_vaddr, segment.p_memsz, UINT32_MAX))
++            return ELF2NSO_INVALID_ELF;
+ 
+-    size_t elf_len;
+-    uint8_t* elf = ReadEntireFile(argv[1], &elf_len);
+-    if (elf == NULL) {
+-        fprintf(stderr, "Failed to open input!\n");
+-        return EXIT_FAILURE;
+-    }
++        if (segment.p_filesz > max_size || segment.p_filesz > LZ4_MAX_INPUT_SIZE ||
++            !in_range(output_size, segment.p_filesz, UINT32_MAX))
++            return ELF2NSO_SEGMENT_TOO_LARGE;
+ 
+-    if (elf_len < sizeof(Elf64_Ehdr)) {
+-        fprintf(stderr, "Input file doesn't fit ELF header!\n");
+-        return EXIT_FAILURE;
++        previous_end = segment.p_vaddr + segment.p_memsz;
++        output_size += segment.p_filesz;
++        segments[count++] = segment;
+     }
+ 
+-    Elf64_Ehdr* hdr = (Elf64_Ehdr*) elf;
+-    if (hdr->e_machine != EM_AARCH64) {
+-        fprintf(stderr, "Invalid ELF: expected AArch64!\n");
+-        return EXIT_FAILURE;
+-    }
++    return count == 3 ? ELF2NSO_OK : ELF2NSO_INVALID_ELF;
++}
+ 
+-    Elf64_Off ph_end = hdr->e_phoff + hdr->e_phnum * sizeof(Elf64_Phdr);
++static Elf2NsoResult read_build_id(FILE *input, const Elf64_Ehdr *elf, u64 size,
++                                  u8 build_id[32])
++{
++    for (unsigned i = 0; i < elf->e_shnum; i++) {
++        Elf64_Shdr section;
++        if (!read_at(input, elf->e_shoff + i * sizeof(section), &section, sizeof(section)))
++            return ELF2NSO_IO_ERROR;
++        if (section.sh_type != SHT_NOTE)
++            continue;
++        if (!in_range(section.sh_offset, section.sh_size, size))
++            return ELF2NSO_INVALID_ELF;
+ 
+-    if (ph_end < hdr->e_phoff || ph_end > elf_len) {
+-        fprintf(stderr, "Invalid ELF: phdrs outside file!\n");
+-        return EXIT_FAILURE;
+-    }
++        u64 end = section.sh_offset + section.sh_size;
++        u64 offset = section.sh_offset;
++        while (in_range(offset, sizeof(Elf64_Nhdr), end)) {
++            Elf64_Nhdr note;
++            if (!read_at(input, offset, &note, sizeof(note)))
++                return ELF2NSO_IO_ERROR;
++            offset += sizeof(note);
+ 
+-    Elf64_Phdr* phdrs = (Elf64_Phdr*) &elf[hdr->e_phoff];
+-    size_t i, j = 0;
+-    size_t file_off = sizeof(NsoHeader);
++            u64 name_size = ((u64)note.n_namesz + 3) & ~(u64)3;
++            u64 desc_size = ((u64)note.n_descsz + 3) & ~(u64)3;
++            if (!in_range(offset, name_size + desc_size, end))
++                return ELF2NSO_INVALID_ELF;
+ 
+-    uint8_t* comp_buf[3];
+-    int comp_sz[3];
+-
+-    for (i=0; i<3; i++) {
+-        Elf64_Phdr* phdr = NULL;
+-        while (j < hdr->e_phnum) {
+-            Elf64_Phdr* cur = &phdrs[j++];
+-            if (cur->p_type == PT_LOAD) {
+-                phdr = cur;
+-                break;
++            if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4) {
++                char name[4];
++                size_t copy_size = note.n_descsz < 32 ? note.n_descsz : 32;
++                if (!read_at(input, offset, name, sizeof(name)))
++                    return ELF2NSO_IO_ERROR;
++                if (memcmp(name, "GNU", sizeof(name)) == 0)
++                    return read_at(input, offset + name_size, build_id, copy_size)
++                               ? ELF2NSO_OK : ELF2NSO_IO_ERROR;
+             }
++            offset += name_size + desc_size;
+         }
++    }
++    return ELF2NSO_OK;
++}
+ 
+-        if (phdr == NULL) {
+-            fprintf(stderr, "Invalid ELF: expected 3 loadable phdrs!\n");
+-            return EXIT_FAILURE;
+-        }
++static Elf2NsoResult write_segment(FILE *input, FILE *output, const Elf64_Phdr *segment,
++                                  NsoHeader *nso, unsigned index, u32 *offset)
++{
++    size_t size = segment->p_filesz;
++    u8 *data = malloc(size ? size : 1);
++    if (!data)
++        return ELF2NSO_OUT_OF_MEMORY;
+ 
+-        nso_hdr.Segments[i].FileOff = file_off;
+-        nso_hdr.Segments[i].DstOff = phdr->p_vaddr;
+-        nso_hdr.Segments[i].DecompSz = phdr->p_filesz;
++    if (!read_at(input, segment->p_offset, data, size)) {
++        free(data);
++        return ELF2NSO_IO_ERROR;
++    }
+ 
+-        // for .data segment this field contains bss size
+-        if (i == 2)
+-            nso_hdr.Segments[i].AlignOrTotalSz = phdr->p_memsz - phdr->p_filesz;
+-        else
+-            nso_hdr.Segments[i].AlignOrTotalSz = 1;
++    SHA256_CTX hash;
++    sha256_init(&hash);
++    sha256_update(&hash, data, size);
++    sha256_final(&hash, nso->Hashes[index]);
+ 
+-        SHA256_CTX ctx;
+-        sha256_init(&ctx);
+-        sha256_update(&ctx, &elf[phdr->p_offset], phdr->p_filesz);
+-        sha256_final(&ctx, (u8*) &nso_hdr.Hashes[i]);
++    /* A compressed segment must fit in less space than the original. */
++    char *compressed = size > 1 ? malloc(size - 1) : NULL;
++    int compressed_size = compressed ? LZ4_compress_default(
++        (const char *)data, compressed, (int)size, (int)size - 1) : 0;
++    const void *stored = data;
++    size_t stored_size = size;
++    if (compressed_size > 0) {
++        stored = compressed;
++        stored_size = (size_t)compressed_size;
++        nso->Flags |= 1u << index;
++    }
+ 
+-        size_t comp_max = LZ4_compressBound(phdr->p_filesz);
+-        comp_buf[i] = malloc(comp_max);
++    nso->Segments[index] = (NsoSegment){
++        *offset, (u32)segment->p_vaddr, (u32)size,
++        index == 2 ? (u32)(segment->p_memsz - size) : 0,
++    };
++    nso->StoredSz[index] = (u32)stored_size;
++    *offset += (u32)stored_size;
++    bool written = fwrite(stored, 1, stored_size, output) == stored_size;
++    free(compressed);
++    free(data);
++    return written ? ELF2NSO_OK : ELF2NSO_IO_ERROR;
++}
+ 
+-        if (comp_buf[i] == NULL) {
+-            fprintf(stderr, "Compressing: Out of memory!\n");
+-            return EXIT_FAILURE;
+-        }
++Elf2NsoResult elf2nso_convert(FILE *input, FILE *output, size_t max_segment_size)
++{
++    if (input == output || fseek(input, 0, SEEK_END) != 0)
++        return ELF2NSO_IO_ERROR;
++    long size = ftell(input);
++    if (size < 0)
++        return ELF2NSO_IO_ERROR;
+ 
+-        // TODO check p_offset
+-        comp_sz[i] = LZ4_compress_default(&elf[phdr->p_offset], comp_buf[i], phdr->p_filesz, comp_max);
++    Elf64_Ehdr elf;
++    if ((u64)size < sizeof(elf))
++        return ELF2NSO_INVALID_ELF;
++    if (!read_at(input, 0, &elf, sizeof(elf)))
++        return ELF2NSO_IO_ERROR;
+ 
+-        if (comp_sz[i] < 0) {
+-            fprintf(stderr, "Failed to compress!\n");
+-            return EXIT_FAILURE;
+-        }
++    if (!IS_ELF(elf) || elf.e_ident[EI_CLASS] != ELFCLASS64 ||
++        elf.e_ident[EI_DATA] != ELFDATA2LSB || elf.e_ident[EI_VERSION] != EV_CURRENT ||
++        elf.e_version != EV_CURRENT || elf.e_machine != EM_AARCH64 ||
++        (elf.e_type != ET_EXEC && elf.e_type != ET_DYN) ||
++        elf.e_ehsize != sizeof(elf) || elf.e_phentsize != sizeof(Elf64_Phdr) ||
++        !in_range(elf.e_phoff, elf.e_phnum * sizeof(Elf64_Phdr), size) ||
++        (elf.e_shnum != 0 && (elf.e_shentsize != sizeof(Elf64_Shdr) ||
++         !in_range(elf.e_shoff, elf.e_shnum * sizeof(Elf64_Shdr), size))))
++        return ELF2NSO_INVALID_ELF;
+ 
+-        nso_hdr.CompSz[i] = comp_sz[i];
+-        file_off += comp_sz[i];
+-    }
+-    
+-    /* Iterate over sections to find build id. */
+-    size_t cur_sect_hdr_ofs = hdr->e_shoff;
+-    for (unsigned int i = 0; i < hdr->e_shnum; i++) {
+-        Elf64_Shdr *cur_shdr = (Elf64_Shdr *)(elf + cur_sect_hdr_ofs);
+-        if (cur_shdr->sh_type == SHT_NOTE) {
+-            Elf64_Nhdr *note_hdr = (Elf64_Nhdr *)(elf + cur_shdr->sh_offset);
+-            u8 *note_name = (u8 *)((uintptr_t)note_hdr + sizeof(Elf64_Nhdr));
+-            u8 *note_desc = note_name + note_hdr->n_namesz;
+-            if (note_hdr->n_type == NT_GNU_BUILD_ID && note_hdr->n_namesz == 4 && memcmp(note_name, "GNU\x00", 4) == 0) {
+-                size_t build_id_size = note_hdr->n_descsz;
+-                if (build_id_size > 0x20) {
+-                    build_id_size = 0x20;
+-                }
+-                memcpy(nso_hdr.BuildId, note_desc, build_id_size);
+-            }
+-        }
+-        cur_sect_hdr_ofs += hdr->e_shentsize;
+-    }
++    Elf64_Phdr segments[3];
++    Elf2NsoResult result = read_segments(input, &elf, size, max_segment_size, segments);
++    if (result != ELF2NSO_OK)
++        return result;
+ 
+-    FILE* out = fopen(argv[2], "wb");
++    NsoHeader nso = { .Magic = {'N', 'S', 'O', '0'}, .Flags = 0x38 };
++    result = read_build_id(input, &elf, size, nso.BuildId);
++    if (result != ELF2NSO_OK)
++        return result;
+ 
+-    if (out == NULL) {
+-        fprintf(stderr, "Failed to open output file!\n");
+-        return EXIT_FAILURE;
++    if (fseek(output, 0, SEEK_SET) != 0 || fwrite(&nso, sizeof(nso), 1, output) != 1)
++        return ELF2NSO_IO_ERROR;
++
++    u32 offset = sizeof(nso);
++    for (unsigned i = 0; i < 3; i++) {
++        result = write_segment(input, output, &segments[i], &nso, i, &offset);
++        if (result != ELF2NSO_OK)
++            return result;
+     }
+ 
+-    // TODO check retvals
+-    fwrite(&nso_hdr, sizeof(nso_hdr), 1, out);
+-
+-    for (i=0; i<3; i++)
+-        fwrite(comp_buf[i], comp_sz[i], 1, out);
+-
+-    return EXIT_SUCCESS;
++    if (fseek(output, 0, SEEK_SET) != 0 || fwrite(&nso, sizeof(nso), 1, output) != 1 ||
++        fflush(output) != 0)
++        return ELF2NSO_IO_ERROR;
++    return ELF2NSO_OK;
+ }

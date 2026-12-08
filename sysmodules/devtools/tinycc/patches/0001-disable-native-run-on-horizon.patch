@@ -1,0 +1,11 @@
+--- a/tcc.h
++++ b/tcc.h
+@@ -186,7 +186,7 @@
+ #endif
+ 
+ /* only native compiler supports -run */
+-#if defined _WIN32 == defined TCC_TARGET_PE \
++#if !defined(__SWITCH__) && defined _WIN32 == defined TCC_TARGET_PE \
+     && defined __APPLE__ == defined TCC_TARGET_MACHO
+ # if defined __i386__ && defined TCC_TARGET_I386
+ #  define TCC_IS_NATIVE

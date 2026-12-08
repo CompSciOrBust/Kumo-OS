@@ -1,0 +1,341 @@
+--- a/src/npdmtool.c
++++ b/src/npdmtool.c
+@@ -6,6 +6,7 @@
+ #include <errno.h>
+ #include <limits.h>
+ #include "cJSON.h"
++#include "npdmtool.h"
+ 
+ typedef uint64_t u64;
+ typedef uint32_t u32;
+@@ -96,33 +97,7 @@
+ } NpdmHeader;
+ 
+ 
+-uint8_t* ReadEntireFile(const char* fn, size_t* len_out) {
+-    FILE* fd = fopen(fn, "rb");
+-    if (fd == NULL)
+-        return NULL;
+-
+-    fseek(fd, 0, SEEK_END);
+-    size_t len = ftell(fd);
+-    fseek(fd, 0, SEEK_SET);
+-
+-    uint8_t* buf = malloc(len);
+-    if (buf == NULL) {
+-        fclose(fd);
+-        return NULL;
+-    }
+-
+-    size_t rc = fread(buf, 1, len, fd);
+-    if (rc != len) {
+-        fclose(fd);
+-        free(buf);
+-        return NULL;
+-    }
+-
+-    *len_out = len;
+-    return buf;
+-}
+-
+-int cJSON_GetString(const cJSON *obj, const char *field, const char **out) {
++static int cJSON_GetString(const cJSON *obj, const char *field, const char **out) {
+   const cJSON *config = cJSON_GetObjectItemCaseSensitive(obj, field);
+   if (cJSON_IsString(config)) {
+     *out = config->valuestring;
+@@ -133,7 +108,7 @@
+   }
+ }
+ 
+-int cJSON_GetU8(const cJSON *obj, const char *field, u8 *out) {
++static int cJSON_GetU8(const cJSON *obj, const char *field, u8 *out) {
+     const cJSON *config = cJSON_GetObjectItemCaseSensitive(obj, field);
+     if (cJSON_IsNumber(config)) {
+         *out = (u8)config->valueint;
+@@ -144,28 +119,18 @@
+     }
+ }
+ 
+-int cJSON_GetU16(const cJSON *obj, const char *field, u16 *out) {
+-    const cJSON *config = cJSON_GetObjectItemCaseSensitive(obj, field);
++static int cJSON_GetU16FromObjectValue(const cJSON *config, u16 *out) {
+     if (cJSON_IsNumber(config)) {
+-        *out = (u16)config->valueint;
++        u16 value = (u16)config->valueint;
++        memcpy(out, &value, sizeof(value));
+         return 1;
+     } else {
+-        fprintf(stderr, "Failed to get %s (field not present).\n", field);
++        fprintf(stderr, "Failed to get %s (field not present).\n", config && config->string ? config->string : "value");
+         return 0;
+     }
+ }
+ 
+-int cJSON_GetU16FromObjectValue(const cJSON *config, u16 *out) {
+-    if (cJSON_IsNumber(config)) {
+-        *out = (u16)config->valueint;
+-        return 1;
+-    } else {
+-        fprintf(stderr, "Failed to get %s (field not present).\n", config->string);
+-        return 0;
+-    }
+-}
+-
+-int cJSON_GetBoolean(const cJSON *obj, const char *field, int *out) {
++static int cJSON_GetBoolean(const cJSON *obj, const char *field, int *out) {
+     const cJSON *config = cJSON_GetObjectItemCaseSensitive(obj, field);
+     if (cJSON_IsBool(config)) {
+         if (cJSON_IsTrue(config)) {
+@@ -183,29 +148,13 @@
+     }
+ }
+ 
+-int cJSON_GetBooleanOptional(const cJSON *obj, const char *field, int *out) {
++static int cJSON_GetU64(const cJSON *obj, const char *field, u64 *out) {
+     const cJSON *config = cJSON_GetObjectItemCaseSensitive(obj, field);
+-    if (cJSON_IsBool(config)) {
+-        if (cJSON_IsTrue(config)) {
+-            *out = 1;
+-        } else if (cJSON_IsFalse(config)) {
+-            *out = 0;
+-        } else {
+-            fprintf(stderr, "Unknown boolean value in %s.\n", field);
+-            return 0;
+-        }
+-    } else {
+-        *out = 0;
+-    }
+-    return 1;
+-}
+-
+-int cJSON_GetU64(const cJSON *obj, const char *field, u64 *out) {
+-    const cJSON *config = cJSON_GetObjectItemCaseSensitive(obj, field);
+     if (cJSON_IsString(config) && (config->valuestring != NULL)) {
+         char *endptr = NULL;
+-        *out = strtoull(config->valuestring, &endptr, 16);
+-        if (config->valuestring == endptr) {
++        errno = 0;
++        u64 value = strtoull(config->valuestring, &endptr, 16);
++        if (config->valuestring == endptr || *endptr != '\0') {
+             fprintf(stderr, "Failed to get %s (empty string)\n", field);
+             return 0;
+         } else if (errno == ERANGE) {
+@@ -218,6 +167,7 @@
+             fprintf(stderr, "Failed to get %s (unknown error)\n", field);
+             return 0;
+         } else {
++            memcpy(out, &value, sizeof(value));
+             return 1;
+         }
+     } else {
+@@ -226,12 +176,16 @@
+     }
+ }
+ 
+-int cJSON_GetU32(const cJSON *obj, const char *field, u32 *out) {
++static int cJSON_GetU32(const cJSON *obj, const char *field, u32 *out) {
+     const cJSON *config = cJSON_GetObjectItemCaseSensitive(obj, field);
+     if (cJSON_IsString(config) && (config->valuestring != NULL)) {
+         char *endptr = NULL;
+-        *out = strtoul(config->valuestring, &endptr, 16);
+-        if (config->valuestring == endptr) {
++        errno = 0;
++        unsigned long parsed = strtoul(config->valuestring, &endptr, 16);
++        u32 value = (u32)parsed;
++        if (parsed > UINT32_MAX)
++            return 0;
++        if (config->valuestring == endptr || *endptr != '\0') {
+             fprintf(stderr, "Failed to get %s (empty string)\n", field);
+             return 0;
+         } else if (errno == ERANGE) {
+@@ -244,6 +198,7 @@
+             fprintf(stderr, "Failed to get %s (unknown error)\n", field);
+             return 0;
+         } else {
++            memcpy(out, &value, sizeof(value));
+             return 1;
+         }
+     } else {
+@@ -252,38 +207,42 @@
+     }
+ }
+ 
+-int cJSON_GetU64FromObjectValue(const cJSON *config, u64 *out) {
++static int cJSON_GetU64FromObjectValue(const cJSON *config, u64 *out) {
+     if (cJSON_IsString(config) && (config->valuestring != NULL)) {
+         char *endptr = NULL;
+-        *out = strtoull(config->valuestring, &endptr, 16);
+-        if (config->valuestring == endptr) {
+-            fprintf(stderr, "Failed to get %s (empty string)\n", config->string);
++        errno = 0;
++        u64 value = strtoull(config->valuestring, &endptr, 16);
++        if (config->valuestring == endptr || *endptr != '\0') {
++            fprintf(stderr, "Failed to get %s (empty string)\n", config && config->string ? config->string : "value");
+             return 0;
+         } else if (errno == ERANGE) {
+-            fprintf(stderr, "Failed to get %s (value out of range)\n", config->string);
++            fprintf(stderr, "Failed to get %s (value out of range)\n", config && config->string ? config->string : "value");
+             return 0;
+         } else if (errno == EINVAL) {
+-            fprintf(stderr, "Failed to get %s (not base16 string)\n", config->string);
++            fprintf(stderr, "Failed to get %s (not base16 string)\n", config && config->string ? config->string : "value");
+             return 0;
+         } else if (errno) {
+-            fprintf(stderr, "Failed to get %s (unknown error)\n", config->string);
++            fprintf(stderr, "Failed to get %s (unknown error)\n", config && config->string ? config->string : "value");
+             return 0;
+         } else {
++            memcpy(out, &value, sizeof(value));
+             return 1;
+         }
+     } else {
+-        fprintf(stderr, "Failed to get %s (field not present).\n", config->string);
++        fprintf(stderr, "Failed to get %s (field not present).\n", config && config->string ? config->string : "value");
+         return 0;
+     }
+ }
+ 
+-int CreateNpdm(const char *json, void **dst, u32 *dst_size) {
++static int CreateNpdm(const char *json, void **dst, u32 *dst_size) {
+     NpdmHeader header = {0};
+     NpdmAci0 *aci0 = calloc(1, 0x100000);
+     NpdmAcid *acid = calloc(1, 0x100000);
+     if (aci0 == NULL || acid == NULL) {
+         fprintf(stderr, "Failed to allocate NPDM resources!\n");
+-        exit(EXIT_FAILURE);
++        free(aci0);
++        free(acid);
++        return 0;
+     }
+     const cJSON *capability = NULL;
+     const cJSON *capabilities = NULL;
+@@ -296,15 +255,10 @@
+     const cJSON *sdoi = NULL;
+ 
+     int status = 0;
+-    cJSON *npdm_json = cJSON_Parse(json);
+-    if (npdm_json == NULL) {
+-        const char *error_ptr = cJSON_GetErrorPtr();
+-        if (error_ptr != NULL) {
+-            fprintf(stderr, "JSON Parse Error: %s\n", error_ptr);
+-        }
+-        status = 0;
++    const char *parse_end = NULL;
++    cJSON *npdm_json = cJSON_ParseWithOpts(json, &parse_end, 1);
++    if (!cJSON_IsObject(npdm_json))
+         goto NPDM_BUILD_END;
+-    }
+ 
+     /* Initialize default NPDM values. */
+     header.Magic = MAGIC_META; /* "META" */
+@@ -674,15 +628,13 @@
+                 status = 0;
+                 goto NPDM_BUILD_END;
+             }
+-            u32 num_descriptors;
+             u32 descriptors[8] = {0}; /* alignup(0xC0/0x18); */
+-            char field_name[8] = {0};
+             const cJSON *cur_syscall = NULL;
+             u64 syscall_value = 0;
+             cJSON_ArrayForEach(cur_syscall, value) {
+                 if (cJSON_IsNumber(cur_syscall)) {
+                     syscall_value = (u64)cur_syscall->valueint;
+-                } else if (!cJSON_IsString(cur_syscall) || !cJSON_GetU64(value, cur_syscall->string, &syscall_value)) {
++                } else if (!cJSON_IsString(cur_syscall) || !cJSON_GetU64FromObjectValue(cur_syscall, &syscall_value)) {
+                     fprintf(stderr, "Error: Syscall entries must be integers or hex strings.\n");
+                     status = 0;
+                     goto NPDM_BUILD_END;
+@@ -841,6 +793,10 @@
+             desc = (allow_debug & 1) | ((force_debug_prod & 1) << 1) | ((force_debug & 1) << 2);
+             caps[cur_cap++] = (u32)((desc << 17) | (0xFFFF));
+         }
++        if (cur_cap > 0x20) {
++            fprintf(stderr, "Error: Too many capabilities!\n");
++            goto NPDM_BUILD_END;
++        }
+     }
+     aci0->KacSize = cur_cap * sizeof(u32);
+     acid->KacSize = aci0->KacSize;
+@@ -855,59 +811,43 @@
+     u8 *npdm = calloc(1, total_size);
+     if (npdm == NULL) {
+         fprintf(stderr, "Failed to allocate output!\n");
+-        exit(EXIT_FAILURE);
++        goto NPDM_BUILD_END;
+     }
+     memcpy(npdm, &header, sizeof(header));
+     memcpy(npdm + header.AcidOffset, acid, header.AcidSize);
+     memcpy(npdm + header.Aci0Offset, aci0, header.Aci0Size);
+-    free(acid);
+-    free(aci0);
+     *dst = npdm;
+     *dst_size = total_size;
+ 
+     status = 1;
+     NPDM_BUILD_END:
++    free(acid);
++    free(aci0);
+     cJSON_Delete(npdm_json);
+     return status;
+ }
+ 
+-int main(int argc, char* argv[]) {
+-    if (argc != 3) {
+-        fprintf(stderr, "%s <json-file> <npdm-file>\n", argv[0]);
+-        return EXIT_FAILURE;
+-    }
++_Static_assert(sizeof(NpdmHeader) == 0x80 && sizeof(NpdmAcid) == 0x240 &&
++               sizeof(NpdmAci0) == 0x40, "invalid NPDM layout");
+ 
+-    void *npdm;
+-    u32 npdm_size;
++bool devtools_build_npdm(const char *json, size_t json_size, void **output,
++                         size_t *output_size)
++{
++    *output = NULL;
++    *output_size = 0;
++    if (!json || json_size == 0 || json_size > DEVTOOLS_NPDM_MAX_JSON_SIZE ||
++        memchr(json, '\0', json_size))
++        return false;
+ 
+-    if (sizeof(NpdmHeader) != 0x80 || sizeof(NpdmAcid) != 0x240 || sizeof(NpdmAci0) != 0x40) {
+-        fprintf(stderr, "Bad compile environment!\n");
+-        return EXIT_FAILURE;
+-    }
++    char *text = malloc(json_size + 1);
++    if (!text)
++        return false;
++    memcpy(text, json, json_size);
++    text[json_size] = '\0';
+ 
+-    size_t json_len;
+-    uint8_t* json = ReadEntireFile(argv[1], &json_len);
+-    if (json == NULL) {
+-        fprintf(stderr, "Failed to read descriptor json!\n");
+-        return EXIT_FAILURE;
+-    }
+-
+-    if (!CreateNpdm(json, &npdm, &npdm_size)) {
+-        fprintf(stderr, "Failed to parse descriptor json!\n");
+-        return EXIT_FAILURE;
+-    }
+-
+-    FILE *f_out = fopen(argv[2], "wb");
+-    if (f_out == NULL) {
+-        fprintf(stderr, "Failed to open %s for writing!\n", argv[2]);
+-        return EXIT_FAILURE;
+-    }
+-    if (fwrite(npdm, 1, npdm_size, f_out) != npdm_size) {
+-        fprintf(stderr, "Failed to write NPDM to %s!\n", argv[2]);
+-        return EXIT_FAILURE;
+-    }
+-    fclose(f_out);
+-    free(npdm);
+-
+-    return EXIT_SUCCESS;
++    u32 size = 0;
++    bool success = CreateNpdm(text, output, &size) != 0;
++    free(text);
++    *output_size = size;
++    return success;
+ }

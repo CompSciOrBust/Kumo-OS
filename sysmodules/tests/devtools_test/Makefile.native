@@ -1,0 +1,31 @@
+LIBKUMO_DIR := ../../../libkumo
+LIBKUMO := $(LIBKUMO_DIR)/build/libkumo.a
+DEVKITPRO ?= /opt/devkitpro
+export DEVKITPRO
+DEVKITA64 ?= $(DEVKITPRO)/devkitA64
+TOOLCHAIN := $(DEVKITA64)/bin/aarch64-none-elf-
+HORIZON_MODULE_KIND := program
+OUT := out/nintendo_nx_arm64_armv8a/release
+TARGET := $(OUT)/devtools_test
+ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
+
+.PHONY: all
+all: $(TARGET).nso $(TARGET).npdm
+
+$(TARGET).elf: source/main.cpp $(LIBKUMO) Makefile.native
+	mkdir -p $(OUT)
+	$(TOOLCHAIN)g++ $(ARCH) -std=gnu++23 -O2 -fPIE -ffunction-sections -fdata-sections \
+	    -D__SWITCH__ -Wall -Wextra -Werror -Wno-missing-field-initializers \
+	    -I$(LIBKUMO_DIR)/include -I$(LIBKUMO_DIR)/internal/include -I../../common/include -I$(DEVKITPRO)/libnx/include \
+	    -MMD -MP -MF $(TARGET).d -MT $@ \
+	    -specs=$(DEVKITPRO)/libnx/switch.specs $< $(LIBKUMO) -L$(DEVKITPRO)/libnx/lib -lnx -o $@
+
+$(TARGET).nso: $(TARGET).elf
+	$(DEVKITPRO)/tools/bin/elf2nso $< $@
+
+$(TARGET).npdm: devtools_test.json
+	mkdir -p $(OUT)
+	$(DEVKITPRO)/tools/bin/npdmtool $< $@
+
+-include $(TARGET).d
+include $(LIBKUMO_DIR)/consumer.mk

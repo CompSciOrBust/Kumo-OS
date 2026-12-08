@@ -1,0 +1,31 @@
+--- a/src/cJSON.c
++++ b/src/cJSON.c
+@@ -1003,9 +1003,12 @@
+     parse_buffer buffer = { 0, 0, 0, 0, { 0, 0, 0 } };
+     cJSON *item = NULL;
+ 
+-    /* reset error position */
+-    global_error.json = NULL;
+-    global_error.position = 0;
++    /* Callers requesting a parse end do not use the shared error slot. */
++    if (!return_parse_end)
++    {
++        global_error.json = NULL;
++        global_error.position = 0;
++    }
+ 
+     if (value == NULL)
+     {
+@@ -1070,8 +1073,10 @@
+         {
+             *return_parse_end = (const char*)local_error.json + local_error.position;
+         }
+-
+-        global_error = local_error;
++        else
++        {
++            global_error = local_error;
++        }
+     }
+ 
+     return NULL;

@@ -1,0 +1,6 @@
+#ifndef DEVTOOLS_TEST_VALUES_H
+#define DEVTOOLS_TEST_VALUES_H
+
+#define TEST_INCREMENT 10
+
+#endif

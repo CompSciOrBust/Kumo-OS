@@ -195,6 +195,22 @@ os:
 run-os:
 	scripts/run-os.sh $(if $(filter os.conf,$(CONFIG)),build/os/default/disk.img,build/os/$(basename $(notdir $(CONFIG)))/disk.img)
 
+.PHONY: tinycc
+tinycc:
+	bash scripts/build-tinycc.sh
+
+.PHONY: elf2nso
+elf2nso:
+	bash scripts/build-elf2nso.sh
+
+.PHONY: npdmtool
+npdmtool:
+	bash scripts/build-switch-tool.sh npdmtool
+
+.PHONY: devtools-libs
+devtools-libs: tinycc elf2nso npdmtool
+	$(MAKE) -C sysmodules/devtools nca-lib
+
 # ---------------------------------------------------------------------------
 # clean
 # ---------------------------------------------------------------------------

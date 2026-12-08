@@ -29,18 +29,27 @@ bool ValidSigningAccount(std::string_view value) {
 
 bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&error,
                  std::string *invalid_alias, kumo::cloud::ConfigSettings *settings) {
-    using namespace kumo::cloud;
     error = "invalid configuration";
     if (invalid_alias)
         invalid_alias->clear();
-    if (!json || !size || size > 65536 || std::memchr(json, 0, size))
+    if (!json || !size || size > MaxConfigBytes || std::memchr(json, 0, size))
         return false;
     rapidjson::Document doc;
     doc.Parse<rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag>(json, size);
     if (doc.HasParseError() || (settings && !settings->Resolve(doc)) ||
-        !HasFields(doc, {"version", "buckets"}, {"credentials"}) ||
+        !ParseConfigDocument(doc, out, invalid_alias))
+        return false;
+    error = nullptr;
+    return true;
+}
+
+bool ParseConfigDocument(const rapidjson::Document &doc, Config &out, std::string *invalid_alias) {
+    using namespace kumo::cloud;
+    if (invalid_alias)
+        invalid_alias->clear();
+    if (!HasFields(doc, {"version", "buckets"}, {"credentials"}) ||
         !doc["version"].IsUint() || doc["version"].GetUint() != 1 || !doc["buckets"].IsObject() ||
-        !doc["buckets"].MemberCount() || doc["buckets"].MemberCount() > 32)
+        doc["buckets"].MemberCount() > 32)
         return false;
 
     CredentialMap credentials;
@@ -88,7 +97,6 @@ bool ParseConfig(const char *json, std::size_t size, Config &out, const char *&e
     }
 
     out = std::move(candidate);
-    error = nullptr;
     if (invalid_alias)
         invalid_alias->clear();
     return true;

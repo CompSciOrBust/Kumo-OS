@@ -35,6 +35,7 @@ typedef struct {
 
 enum {
     BucketCommitBufferSize = 1811,
+    BucketMaxConfigBytes = 64 * 1024,
     BucketMaxKeyBytes = 1024,
     BucketMaxRevisionBytes = 512,
     BucketMaxBlockBytes = 32 * 1024,
@@ -62,6 +63,12 @@ Result bucketGetProtocol(BucketProtocol *out);
 Result bucketOpen(const char *name, Bucket *out);
 // Accepts a zero-initialized or already closed handle.
 void bucketClose(Bucket *bucket);
+
+// Management calls require access to bkt:cfg. JSON is UTF-8 without a terminator.
+Result bucketConfigAdd(const char *json, size_t size, bool persistent);
+Result bucketConfigRemoveBucket(const char *alias, bool persistent);
+// Returns BucketErrorPreconditionFailed if a bucket references this credential.
+Result bucketConfigRemoveCredential(const char *alias, bool persistent);
 
 // Text views borrow buffer and contain no NUL terminator.
 // required_size may be NULL. It is set on success or on a short buffer.

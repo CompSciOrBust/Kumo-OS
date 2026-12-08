@@ -151,6 +151,15 @@ def main():
         if ("[bucket_test] COMPLETE failures=0" not in text or "[bucket_test] presign passed" not in text
                 or "[bucket_test] FAIL" in text):
             raise SystemExit("Bucket IPC integration test failed or timed out")
+        saved = tmp / "saved.json"
+        subprocess.run(
+            ["python3", "scripts/hzdisk.py", "get", str(image), "SYSTEM", "/bucket/config.json", str(saved)],
+            cwd=ROOT,
+            check=True,
+        )
+        expected = {**config, "credentials": {}}
+        if json.loads(saved.read_text()) != expected:
+            raise SystemExit("Bucket configuration after persistent and runtime-only removals is incorrect")
     print("Bucket IPC integration test passed with the local GCS protocol emulator")
 
 

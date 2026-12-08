@@ -15,8 +15,15 @@ struct RuntimeCredential {
 
 struct Runtime {
     Config config;
-    std::vector<std::unique_ptr<RuntimeCredential>> credentials;
+    std::vector<std::shared_ptr<RuntimeCredential>> credentials;
+    std::mutex registry_mutex;
+    std::mutex mutation_mutex;
+    rapidjson::Document live_config;
+    rapidjson::Document saved_config;
+    bool save_uncertain = false;
 };
 
+bool InitializeRuntime(Runtime &runtime, std::string &diagnostic);
+kumo::ipc::ObjectRef OpenConfigRoot(Runtime *runtime);
 kumo::ipc::ObjectRef OpenRoot(Runtime *runtime);
 } // namespace bucket

@@ -1,20 +1,13 @@
 #include "config.hpp"
 #include "server.hpp"
-#include "s3_backend.hpp"
-#include <algorithm>
 #include <curl/curl.h>
-#include <kumo/cloud/credential_secret.hpp>
-#include <kumo/cloud/config_settings.hpp>
-#include <kumo/cloud/google_auth.hpp>
 #include <mbedtls/platform_time.h>
 #include <mbedtls/threading.h>
 #include <psa/crypto.h>
 #include <psa/crypto_driver_random.h>
 #include <mbedtls/platform.h>
 #include <switch.h>
-#include <cstdio>
 #include <cstring>
-#include <memory>
 
 extern "C" {
 u32 __nx_applet_type = AppletType_None;
@@ -117,88 +110,25 @@ int main() {
         return 1;
     }
 
-    using namespace kumo::cloud;
-    std::string text;
     bucket::Runtime runtime;
-    auto settings = MakeConfigSettings();
-    const char *error = nullptr;
-    std::string invalid_alias;
-    if (!ReadFile("system:/bucket/config.json", 65536, text) ||
-        !bucket::ParseConfig(text.data(), text.size(), runtime.config, error, &invalid_alias, &settings)) {
-        if (!settings.Error().empty())
-            Log(("[bucket] " + settings.Error() + "\n").c_str());
-        else if (invalid_alias.empty())
-            Log("[bucket] configuration unavailable or invalid\n");
-        else {
-            char message[128];
-            std::snprintf(message, sizeof(message), "[bucket] configuration invalid for %s\n",
-                          invalid_alias.c_str());
-            Log(message);
-        }
+    std::string diagnostic;
+    if (!bucket::InitializeRuntime(runtime, diagnostic)) {
+        Log(("[bucket] " + diagnostic + "\n").c_str());
         return 1;
-    }
-
-    const auto first = runtime.config.buckets.begin();
-    for (auto current = first; current != runtime.config.buckets.end(); ++current) {
-        auto &entry = *current;
-        const auto &source = entry.credential;
-        const auto prior = std::find_if(first, current, [&](const bucket::BucketConfig &other) {
-            return other.credential == source && other.region == entry.region;
-        });
-        if (prior != current) {
-            entry.backend = prior->backend;
-            continue;
-        }
-
-        auto credential = std::make_unique<bucket::RuntimeCredential>();
-        switch (source.type) {
-        case CredentialType::Ec2Instance:
-            credential->backend = std::make_unique<bucket::s3::Backend>(entry.region);
-            break;
-        case CredentialType::AwsCredentialsFile:
-        case CredentialType::AwsSecretRef: {
-            AwsCredentials keys;
-            const bool loaded = source.type == CredentialType::AwsSecretRef
-                ? LoadAwsSecretCredential(source.alias, source.profile, keys)
-                : LoadAwsCredentials(source.path, source.profile, keys);
-            if (loaded)
-                credential->backend = std::make_unique<bucket::s3::Backend>(entry.region, std::move(keys));
-            break;
-        }
-        case CredentialType::GceInstance:
-            credential->backend = std::make_unique<bucket::gcs::Backend>();
-            break;
-        case CredentialType::GcpServiceAccountFile:
-        case CredentialType::GcpSecretRef: {
-            ServiceAccount account;
-            const bool loaded = source.type == CredentialType::GcpSecretRef
-                ? LoadGoogleSecretCredential(source.alias, account)
-                : LoadGoogleServiceAccount(source.path, account);
-            if (loaded)
-                credential->backend = std::make_unique<bucket::gcs::Backend>(std::move(account));
-            break;
-        }
-        }
-        if (!credential->backend) {
-            char message[128];
-            std::snprintf(message, sizeof(message), "[bucket] credential unavailable or invalid for %s\n",
-                          entry.name.c_str());
-            Log(message);
-            return 1;
-        }
-        entry.backend = runtime.credentials.size();
-        runtime.credentials.push_back(std::move(credential));
     }
 
     static kumo::ipc::ObjectServer server({32, 32, 64});
-    const Result rc = server.Register({"bucket", 16, &runtime, [](void *p) {
+    const Result rc = server.Register({bucket::wire::DataService, 16, &runtime, [](void *p) {
                                            return bucket::OpenRoot(static_cast<bucket::Runtime *>(p));
                                        }});
-    if (R_FAILED(rc)) {
+    const Result config = server.Register({bucket::wire::ConfigService, 1, &runtime, [](void *p) {
+                                               return bucket::OpenConfigRoot(static_cast<bucket::Runtime *>(p));
+                                           }});
+    if (R_FAILED(rc) || R_FAILED(config)) {
         Log("[bucket] service registration failed\n");
         return 1;
     }
-    constexpr char ready[] = "[bucket] serving bucket\n";
+    constexpr char ready[] = "[bucket] serving bkt:use and bkt:cfg\n";
     svcOutputDebugString(ready, sizeof(ready) - 1);
     return R_FAILED(server.RunConcurrent({4})) ? 1 : 0;
 }

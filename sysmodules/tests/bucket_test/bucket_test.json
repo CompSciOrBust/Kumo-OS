@@ -17,7 +17,8 @@
     },
     "service_host": [],
     "service_access": [
-        "bucket"
+        "bkt:use",
+        "bkt:cfg"
     ],
     "kernel_capabilities": [
         {

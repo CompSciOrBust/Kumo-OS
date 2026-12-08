@@ -77,6 +77,71 @@ bool CheckPresign(Bucket &store) {
     return true;
 }
 
+bool CheckConfiguration() {
+    constexpr char fragment[] = R"({
+        "credentials":{"test-config-identity":{"type":"ec2_instance"}},
+        "buckets":{"test-config-bucket":{
+            "provider":"aws","bucket":"test-config-bucket","region":"eu-west-2",
+            "credential":"test-config-identity"
+        }}
+    })";
+    constexpr auto alias = "test-config-bucket";
+    constexpr auto identity = "test-config-identity";
+    const auto in_use = BUCKET_RESULT(BucketErrorPreconditionFailed);
+    const auto missing = BUCKET_RESULT(BucketErrorNotFound);
+
+    const auto check = [](const char *step, Result actual, Result expected = 0) {
+        if (actual == expected)
+            return true;
+        char message[192];
+        std::snprintf(message, sizeof(message), "[bucket_test] FAIL config %s rc=0x%x expected=0x%x\n",
+                      step, actual, expected);
+        log(message);
+        return false;
+    };
+
+    constexpr char invalid_fragment[] = R"({
+        "credentials":{"test-config-identity":{
+            "type":"aws_credentials_file","path":"system:/credentials/missing-test-file"
+        }},
+        "buckets":{"test-config-bucket":{
+            "provider":"aws","bucket":"test-config-bucket","region":"eu-west-2",
+            "credential":"test-config-identity"
+        }}
+    })";
+    if (!check("reject unloadable credential",
+               bucketConfigAdd(invalid_fragment, sizeof(invalid_fragment) - 1, true),
+               BUCKET_RESULT(BucketErrorInvalidArgument)))
+        return false;
+    Bucket absent{};
+    if (!check("failed add left alias absent", bucketOpen(alias, &absent), missing)) {
+        bucketClose(&absent);
+        return false;
+    }
+
+    for (bool persist : {false, true}) {
+        if (!check("add", bucketConfigAdd(fragment, sizeof(fragment) - 1, persist)) ||
+            !check("remove used credential", bucketConfigRemoveCredential(identity, persist), in_use))
+            return false;
+
+        Bucket bucket{};
+        if (!check("open added alias", bucketOpen(alias, &bucket)))
+            return false;
+        const Result removed = bucketConfigRemoveBucket(alias, false);
+        bucketClose(&bucket);
+        if (!check("hide bucket", removed) || !check("open hidden alias", bucketOpen(alias, &bucket), missing))
+            return false;
+        if (persist &&
+            (!check("remove credential used on disk", bucketConfigRemoveCredential(identity, true), in_use) ||
+             !check("remove hidden bucket on disk", bucketConfigRemoveBucket(alias, true))))
+            return false;
+        if (!check("remove credential", bucketConfigRemoveCredential(identity, persist)))
+            return false;
+    }
+    log("[bucket_test] runtime and persistent configuration passed\n");
+    return true;
+}
+
 int main() {
     Bucket opened{};
     unsigned failures = 0;
@@ -91,6 +156,8 @@ int main() {
         log("[bucket_test] FAIL connect\n");
         ++failures;
     }
+    if (!failures && !CheckConfiguration())
+        ++failures;
     if (!failures) {
         BucketProtocol protocol{};
         rc = bucketGetProtocol(&protocol);
@@ -346,6 +413,15 @@ int main() {
             if (R_FAILED(rc)) {
                 log("[bucket_test] FAIL download fixture setup or cleanup\n");
                 ++failures;
+            }
+            if (!failures) {
+                rc = bucketConfigRemoveBucket("test", false);
+                if (R_FAILED(rc) ||
+                    bucketStat(&opened, readiness_key, readiness, sizeof(readiness), &info, nullptr) !=
+                        BUCKET_RESULT(BucketErrorNotFound)) {
+                    log("[bucket_test] FAIL removed alias did not preserve open handle\n");
+                    ++failures;
+                }
             }
             bucketClose(&opened);
         }

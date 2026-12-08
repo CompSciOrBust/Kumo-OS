@@ -1,11 +1,15 @@
 #include "ipc.hpp"
 
+#include <bucket/protocol.hpp>
+#include <kumo/bucket.h>
+#include <cstring>
+
 namespace bucket::client {
 constexpr u32 In = SfBufferAttr_HipcMapAlias | SfBufferAttr_In;
 constexpr u32 Out = SfBufferAttr_HipcMapAlias | SfBufferAttr_Out;
 
 Result Connect(Service &root) {
-    return smGetService(&root, "bucket");
+    return smGetService(&root, wire::DataService);
 }
 
 Result GetProtocol(Service &root, wire::Protocol &out) {
@@ -96,3 +100,41 @@ Result PresignUploadAllowOverwrite(Service &bucket, const void *key, size_t n, s
     return Presign(bucket, key, n, {expires_in, wire::PresignUpload | wire::AllowOverwrite}, url, url_capacity, header, header_capacity, out);
 }
 } // namespace bucket::client
+
+
+namespace {
+using bucket::wire::ConfigCommand;
+
+Result ConfigDispatch(ConfigCommand command, const char *data, size_t size) {
+    Service service{};
+    Result rc = smGetService(&service, bucket::wire::ConfigService);
+    if (R_FAILED(rc))
+        return rc;
+    rc = serviceDispatch(&service, static_cast<u32>(command),
+                         .buffer_attrs = {bucket::client::In}, .buffers = {{data, size}});
+    serviceClose(&service);
+    return rc;
+}
+
+Result RemoveAlias(const char *alias, ConfigCommand command) {
+    const auto size = alias ? strnlen(alias, bucket::MaxLogicalName + 1) : 0;
+    if (!size || size > bucket::MaxLogicalName)
+        return BUCKET_RESULT(BucketErrorInvalidArgument);
+    return ConfigDispatch(command, alias, size);
+}
+} // namespace
+
+Result bucketConfigAdd(const char *json, size_t size, bool persistent) {
+    static_assert(BucketMaxConfigBytes == bucket::wire::MaxConfigBytes);
+    if (!json || !size || size > BucketMaxConfigBytes)
+        return BUCKET_RESULT(BucketErrorInvalidArgument);
+    return ConfigDispatch(persistent ? ConfigCommand::AddPersistent : ConfigCommand::Add, json, size);
+}
+
+Result bucketConfigRemoveBucket(const char *alias, bool persistent) {
+    return RemoveAlias(alias, persistent ? ConfigCommand::RemoveBucketPersistent : ConfigCommand::RemoveBucket);
+}
+
+Result bucketConfigRemoveCredential(const char *alias, bool persistent) {
+    return RemoveAlias(alias, persistent ? ConfigCommand::RemoveCredentialPersistent : ConfigCommand::RemoveCredential);
+}

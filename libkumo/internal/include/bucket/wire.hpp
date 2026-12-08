@@ -4,6 +4,19 @@
 #include <cstddef>
 
 namespace bucket::wire {
+enum class ConfigCommand : std::uint32_t {
+    Add,
+    AddPersistent,
+    RemoveBucket,
+    RemoveBucketPersistent,
+    RemoveCredential,
+    RemoveCredentialPersistent,
+};
+
+inline constexpr char DataService[] = "bkt:use";
+inline constexpr char ConfigService[] = "bkt:cfg";
+inline constexpr std::size_t MaxConfigBytes = 64 * 1024;
+
 struct Protocol {
     static constexpr std::size_t WireBytes = 16;
     std::uint32_t major, minor, max_block, max_key;

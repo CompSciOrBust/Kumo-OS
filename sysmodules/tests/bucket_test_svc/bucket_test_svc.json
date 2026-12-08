@@ -16,7 +16,7 @@
         "permissions": "0x0000000000200000"
     },
     "service_host": [
-        "bucket"
+        "bkt:use"
     ],
     "service_access": [
         "fsp-srv",

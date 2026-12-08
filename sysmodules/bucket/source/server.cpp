@@ -44,9 +44,9 @@ bool PutMetadata(const gcs::ObjectMetadata &m, OutBuffer b, wire::Reply &reply) 
 class ReadStream final : public ServiceObject {
   public:
     ReadStream(std::string bucket, std::string key, std::string revision, u64 position, u64 end,
-               RuntimeCredential *credential)
+               std::shared_ptr<RuntimeCredential> credential)
         : bucket_(std::move(bucket)), key_(std::move(key)), revision_(std::move(revision)),
-          position_(position), end_(end), credential_(credential) {}
+          position_(position), end_(end), credential_(std::move(credential)) {}
 
     bool Dispatch(ConcurrentRequest &request, ConcurrentReply &reply) override {
         static constexpr CommandTable commands({
@@ -99,7 +99,7 @@ class ReadStream final : public ServiceObject {
   private:
     std::string bucket_, key_, revision_;
     u64 position_, end_;
-    RuntimeCredential *credential_;
+    std::shared_ptr<RuntimeCredential> credential_;
     std::mutex mutex_;
     bool closed_ = false;
 };
@@ -109,9 +109,9 @@ std::atomic<unsigned> active_writes{0};
 class WriteStream final : public ServiceObject {
   public:
     WriteStream(std::string bucket, std::string key, std::string session, u64 size,
-                RuntimeCredential *credential)
+                std::shared_ptr<RuntimeCredential> credential)
         : bucket_(std::move(bucket)), key_(std::move(key)), session_(std::move(session)), size_(size),
-          credential_(credential) {}
+          credential_(std::move(credential)) {}
 
     ~WriteStream() override {
         std::scoped_lock network(credential_->mutex);
@@ -208,15 +208,15 @@ class WriteStream final : public ServiceObject {
 
     std::string bucket_, key_, session_, pending_;
     u64 size_, received_ = 0, sent_ = 0;
-    RuntimeCredential *credential_;
+    std::shared_ptr<RuntimeCredential> credential_;
     std::mutex mutex_;
     bool closed_ = false, reserved_ = true;
 };
 
 class Bucket final : public ServiceObject {
   public:
-    Bucket(std::string name, std::string signer, RuntimeCredential *credential)
-        : name_(std::move(name)), signer_(std::move(signer)), credential_(credential) {}
+    Bucket(std::string name, std::string signer, std::shared_ptr<RuntimeCredential> credential)
+        : name_(std::move(name)), signer_(std::move(signer)), credential_(std::move(credential)) {}
 
     bool Dispatch(ConcurrentRequest &request, ConcurrentReply &reply) override {
         static constexpr CommandTable commands({
@@ -405,7 +405,7 @@ class Bucket final : public ServiceObject {
 
   private:
     std::string name_, signer_;
-    RuntimeCredential *credential_;
+    std::shared_ptr<RuntimeCredential> credential_;
 };
 
 class Root final : public ServiceObject {
@@ -426,11 +426,12 @@ class Root final : public ServiceObject {
                             if (!ValidLogicalName(name.data(), name.size())) {
                                 return MAKERESULT(491, static_cast<u32>(Error::InvalidArgument));
                             }
+                            std::scoped_lock registry(self.runtime_->registry_mutex);
                             for (const auto &entry : self.runtime_->config.buckets)
                                 if (entry.name == name) {
                                     auto object =
                                         MakeObject<Bucket>(entry.provider_bucket, entry.signing_service_account,
-                                                           self.runtime_->credentials[entry.backend].get());
+                                                           self.runtime_->credentials[entry.backend]);
                                     if (!object)
                                         return MAKERESULT(491, static_cast<u32>(Error::ResourceExhausted));
                                     args.ReturnObject(std::move(object));

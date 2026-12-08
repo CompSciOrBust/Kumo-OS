@@ -6,6 +6,7 @@ BUILD ?= build
 LIB := $(BUILD)/libkumo.a
 SOURCES := source/bucket/client.cpp source/bucket/ipc.cpp \
     source/messaging/client.cpp source/messaging/api.cpp \
+    source/vm/client.cpp \
     source/sqlite/client.cpp source/sqlite/api.cpp \
     source/secrets/client.cpp source/secrets/api.cpp \
     source/cloud_metadata/client.cpp source/cloud_metadata/api.cpp source/cloud_metadata/aws_signing.cpp \

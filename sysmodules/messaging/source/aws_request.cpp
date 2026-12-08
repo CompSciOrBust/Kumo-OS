@@ -1,10 +1,9 @@
 #include "aws_request.hpp"
 #include "platform.hpp"
 #include "credentials.hpp"
-#include <cloud_metadata/aws_signing.hpp>
+#include <kumo/cloud/aws_query_signing.hpp>
 #include <cloud_metadata/client.hpp>
 #include <array>
-#include <ctime>
 #include <memory>
 
 namespace messaging {
@@ -47,43 +46,10 @@ HttpReply RequestAws(const RequestCredential *identity, std::string_view host, s
     kumo::cloud::AwsCredentials credentials;
     if (!GetAwsCredentials(identity, credentials))
         return {};
-    u64 wall = 0;
-    if (R_FAILED(timeGetCurrentTime(TimeType_NetworkSystemClock, &wall)) || wall < 1577836800 ||
-        wall > INT64_MAX)
-        return {};
-    time_t now = wall;
-    tm utc{};
     char stamp[32];
-    if (!gmtime_r(&now, &utc) || !std::strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", &utc))
-        return {};
-    unsigned char digest[32];
-    sha256CalculateHash(digest, body.data(), body.size());
-    std::string hash;
-    constexpr char hex[] = "0123456789abcdef";
-    for (auto c : digest) {
-        hash += hex[c >> 4];
-        hash += hex[c & 15];
-    }
-    std::string canonical_headers = "content-type:" + std::string(content_type) +
-                                    "\nhost:" + std::string(host) + "\nx-amz-date:" + stamp + "\n";
-    std::string signed_headers = "content-type;host;x-amz-date";
-    if (!credentials.session_token.empty()) {
-        canonical_headers += "x-amz-security-token:" + credentials.session_token + "\n";
-        signed_headers += ";x-amz-security-token";
-    }
-    if (!target.empty()) {
-        canonical_headers += "x-amz-target:" + std::string(target) + "\n";
-        signed_headers += ";x-amz-target";
-    }
-    // Both AWS protocols post to the regional root; the resource is in the body.
-    const auto canonical = "POST\n/\n\n" + canonical_headers + "\n" + signed_headers + "\n" + hash;
     std::string authorization;
-    const bool signed_ok =
-        cloud_metadata::client::SignAwsV4(credentials.access_key_id, credentials.secret_access_key, stamp,
-                                          region, service, canonical, signed_headers, authorization);
-    for (volatile char &c : credentials.secret_access_key)
-        c = 0;
-    if (!signed_ok)
+    if (!kumo::cloud::SignRegionalAwsPost(credentials, host, region, service, content_type, target, body,
+                                         stamp, authorization))
         return {};
     curl_slist *list = nullptr;
     const auto append = [&](const std::string &header) {

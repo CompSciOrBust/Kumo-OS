@@ -17,7 +17,8 @@
     },
     "service_host": [
         "msg:in",
-        "msg:out"
+        "msg:out",
+        "msg:cfg"
     ],
     "service_access": [
         "fsp-srv",

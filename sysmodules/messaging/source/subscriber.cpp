@@ -154,24 +154,59 @@ Receiver::~Receiver() {
         threadWaitForExit(&threads_[i]);
         threadClose(&threads_[i]);
     }
-    for (auto &inbox : inboxes_)
-        eventClose(&inbox->ready);
 }
 
-Result Receiver::Start(const Config &config) {
-    std::size_t pull_count = 0;
+Result Receiver::Prepare(const Config &config, Update &update) {
+    std::scoped_lock lock(mutex_);
     for (const auto &entry : config.subscriptions) {
         if (entry.mode == DeliveryMode::Push && !config.push_enabled)
             continue;
-        if (entry.mode == DeliveryMode::Pull)
-            ++pull_count;
+        const auto same_alias = [&](const auto &inbox) {
+            return inbox->active && inbox->config->alias == entry.alias;
+        };
+        if (std::ranges::any_of(inboxes_, same_alias))
+            continue;
         auto inbox = std::make_unique<Inbox>();
-        inbox->config = &entry;
+        inbox->config = std::make_shared<SubscriptionConfig>(entry);
         if (const Result result = eventCreate(&inbox->ready, false); R_FAILED(result))
             return result;
-        inboxes_.push_back(std::move(inbox));
+        update.additions.push_back(std::move(inbox));
     }
-    const auto count = std::min(threads_.size(), pull_count);
+    for (auto &inbox : inboxes_) {
+        if (inbox->active && std::ranges::none_of(config.subscriptions, [&](const auto &entry) {
+                return entry.alias == inbox->config->alias;
+            }))
+            update.removed.push_back(inbox.get());
+    }
+    return 0;
+}
+
+void Receiver::Apply(Update &update) {
+    std::scoped_lock lock(mutex_);
+    for (auto *inbox : update.removed)
+        inbox->active = false;
+    inboxes_.splice(inboxes_.end(), update.additions);
+    Reap();
+    condvarWakeAll(&changed_);
+}
+
+std::vector<std::shared_ptr<const SubscriptionConfig>> Receiver::PushRoutes() {
+    std::scoped_lock lock(mutex_);
+    std::vector<std::shared_ptr<const SubscriptionConfig>> routes;
+    for (const auto &inbox : inboxes_)
+        if (inbox->active && inbox->config->mode == DeliveryMode::Push)
+            routes.push_back(inbox->config);
+    return routes;
+}
+
+void Receiver::Reap() {
+    inboxes_.remove_if([](const auto &inbox) {
+        return !inbox->active && !inbox->consumers && !inbox->running && !inbox->HasDelivery();
+    });
+}
+
+Result Receiver::Start() {
+    const auto count = threads_.size();
     for (; thread_count_ < count; ++thread_count_) {
         auto &thread = threads_[thread_count_];
         const Result created = threadCreate(&thread, [](void *arg) {
@@ -188,15 +223,18 @@ Result Receiver::Start(const Config &config) {
 }
 
 Receiver::Inbox *Receiver::Find(const SubscriptionConfig &config) {
-    const auto match = std::ranges::find_if(inboxes_, [&](const auto &inbox) { return inbox->config == &config; });
+    const auto match = std::ranges::find_if(inboxes_, [&](const auto &inbox) { return inbox->config.get() == &config; });
     return match == inboxes_.end() ? nullptr : match->get();
 }
 
-Result Receiver::Open(const SubscriptionConfig &config, ObjectRef &out) {
+Result Receiver::Open(std::string_view alias, ObjectRef &out) {
     std::unique_lock lock(mutex_);
-    auto *inbox = Find(config);
-    if (!inbox)
+    const auto match = std::ranges::find_if(inboxes_, [&](const auto &inbox) {
+        return inbox->active && inbox->config->alias == alias;
+    });
+    if (match == inboxes_.end())
         return Failure(Error::Unavailable);
+    auto *inbox = match->get();
     auto *subscription = new (std::nothrow) Subscription(*this, *inbox);
     if (!subscription)
         return Failure(Error::Busy);
@@ -213,7 +251,7 @@ Result Receiver::Open(const SubscriptionConfig &config, ObjectRef &out) {
 bool Receiver::OfferPush(const SubscriptionConfig &config, u64 sequence, u64 deadline_ns, Delivery delivery) {
     std::scoped_lock lock(mutex_);
     auto *inbox = Find(config);
-    if (!inbox || inbox->HasDelivery() || !inbox->consumers || deadline_ns <= Now())
+    if (!inbox || !inbox->active || inbox->HasDelivery() || !inbox->consumers || deadline_ns <= Now())
         return false;
     inbox->delivery = std::move(delivery);
     inbox->push_sequence = sequence;
@@ -280,20 +318,19 @@ void Receiver::UpdateEvent(Inbox &inbox) {
 void Receiver::Run() {
     std::unique_lock lock(mutex_);
     while (!stopping_) {
+        Reap();
         Inbox *inbox = nullptr;
         Work work = Work::None;
         const auto now = Now();
         // Settle and renew outstanding deliveries before starting another long poll.
         for (const bool allow_pull : {false, true}) {
-            for (std::size_t offset = 0; offset < inboxes_.size(); ++offset) {
-                const auto index = (next_inbox_ + offset) % inboxes_.size();
-                auto &candidate = *inboxes_[index];
-                const auto next = NextWork(candidate, now);
+            for (auto it = inboxes_.begin(); it != inboxes_.end(); ++it) {
+                const auto next = NextWork(**it, now);
                 if (next == Work::None || (next == Work::Pull) != allow_pull)
                     continue;
-                inbox = &candidate;
+                inbox = it->get();
                 work = next;
-                next_inbox_ = (index + 1) % inboxes_.size();
+                inboxes_.splice(inboxes_.end(), inboxes_, it);
                 break;
             }
             if (inbox)

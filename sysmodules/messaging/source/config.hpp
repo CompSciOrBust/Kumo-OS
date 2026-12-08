@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kumo/cloud/credential_config.hpp>
+#include <messaging/protocol.hpp>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -10,7 +11,6 @@ namespace kumo::cloud { class ConfigSettings; }
 
 namespace messaging {
 
-inline constexpr std::size_t MaxConfigBytes = 64 * 1024;
 inline constexpr std::size_t MaxAliasBytes = 64;
 
 enum class Provider { Gcp, Aws, AwsSns };
@@ -55,6 +55,8 @@ struct Config {
 bool ValidAlias(std::string_view alias);
 
 // The output is replaced only after the entire configuration validates.
+bool ParseConfigDocument(const rapidjson::Document &document, Config &out, std::string *invalid_alias = nullptr);
+
 bool ParseConfig(std::string_view json, Config &out, std::string *invalid_alias = nullptr,
                  kumo::cloud::ConfigSettings *settings = nullptr);
 

@@ -7,6 +7,8 @@ namespace messaging {
 
 inline constexpr char InputService[] = "msg:in";
 inline constexpr char OutputService[] = "msg:out";
+inline constexpr char ConfigService[] = "msg:cfg";
+inline constexpr std::size_t MaxConfigBytes = 64 * 1024;
 inline constexpr unsigned ResultModule = 493;
 
 enum class Command : std::uint32_t {
@@ -15,11 +17,23 @@ enum class Command : std::uint32_t {
 };
 
 enum class Error : std::uint32_t {
+    Ok = 0,
     InvalidArgument = 1,
     NotFound,
     Disabled,
     Unavailable,
     Busy,
+    AlreadyExists,
+    InUse,
+    OutcomeUnknown,
+    Internal,
+};
+
+enum class ConfigCommand : std::uint32_t {
+    Add, AddPersistent,
+    RemovePublisher, RemovePublisherPersistent,
+    RemoveSubscription, RemoveSubscriptionPersistent,
+    RemoveCredential, RemoveCredentialPersistent,
 };
 
 inline constexpr std::uint32_t CapabilityPublish = 1u << 0;

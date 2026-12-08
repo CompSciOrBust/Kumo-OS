@@ -98,22 +98,34 @@ Result Complete(agw::sdk::Client &gateway, u64 sequence, unsigned status) {
 
 } // namespace
 
-Result PushGateway::Start(const Config &config) {
-    for (const auto &entry : config.subscriptions) {
-        if (entry.mode == DeliveryMode::Push)
-            routes_.push_back(&entry);
-    }
-    const bool gcp = std::ranges::any_of(routes_, [](const auto *c) { return c->provider == Provider::Gcp; });
-    const bool sns =
-        std::ranges::any_of(routes_, [](const auto *c) { return c->provider == Provider::AwsSns; });
-    if (gcp) {
+Result PushGateway::Prepare(const Config &config) {
+    if (!config.push_enabled)
+        return 0;
+    const auto has_route = [&](Provider provider) {
+        return std::ranges::any_of(config.subscriptions, [&](const auto &entry) {
+            return entry.mode == DeliveryMode::Push && entry.provider == provider;
+        });
+    };
+    if (has_route(Provider::Gcp)) {
         if (const auto result = auth_.Start(); R_FAILED(result))
             return result;
     }
-    if (sns) {
+    if (has_route(Provider::AwsSns)) {
         if (const auto result = sns_auth_.Start(); R_FAILED(result))
             return result;
     }
+    return 0;
+}
+
+void PushGateway::SetRoutes(std::vector<std::shared_ptr<const SubscriptionConfig>> routes) {
+    std::scoped_lock lock(routes_mutex_);
+    if (routes_ != routes) {
+        routes_ = std::move(routes);
+        ++generation_;
+    }
+}
+
+Result PushGateway::Start() {
     const auto created = threadCreate(&thread_, [](void *context) {
         static_cast<PushGateway *>(context)->Run();
     }, this, nullptr, 64 * 1024, 44, -2);
@@ -135,14 +147,30 @@ PushGateway::~PushGateway() {
 }
 
 void PushGateway::Run() {
-    std::vector<agw::sdk::Route> routes;
-    for (const auto *route : routes_)
-        routes.push_back({static_cast<u32>(routes.size() + 1), agw::Method::Post, agw::sdk::RouteKind::Http,
-                          route->push.path, MaxBody});
     std::vector<std::byte> request_storage(MaxBody + 16 * 1024);
     u64 retry = Second / 4;
+    u64 previous_generation = 0;
     Result last_registration = 0;
     while (!stopping_) {
+        std::vector<std::shared_ptr<const SubscriptionConfig>> snapshot;
+        u64 generation;
+        {
+            std::scoped_lock lock(routes_mutex_);
+            snapshot = routes_;
+            generation = generation_;
+        }
+        if (snapshot.empty()) {
+            svcSleepThread(Second / 4);
+            continue;
+        }
+        if (generation != previous_generation) {
+            retry = Second / 4;
+            previous_generation = generation;
+        }
+        std::vector<agw::sdk::Route> routes;
+        for (const auto &route : snapshot)
+            routes.push_back({static_cast<u32>(routes.size() + 1), agw::Method::Post, agw::sdk::RouteKind::Http,
+                              route->push.path, MaxBody});
         agw::sdk::Client gateway;
         u16 major = 0, minor = 0;
         Result registration = agw::sdk::Unavailable;
@@ -175,13 +203,13 @@ void PushGateway::Run() {
 
         last_registration = 0;
         retry = Second / 4;
-        ready_ = true;
+        ready_generation_ = generation;
         constexpr std::string_view registered = "[messaging] push routes registered\n";
         svcOutputDebugString(registered.data(), registered.size());
         std::vector<PendingClaim> pending;
         pending.reserve(agw::MaxClaimsPerController);
         auto next_probe = armTicksToNs(armGetSystemTick()) + Second;
-        while (!stopping_) {
+        while (!stopping_ && generation == generation_) {
             const auto now = armTicksToNs(armGetSystemTick());
             if (now >= next_probe) {
                 if (R_FAILED(gateway.GetProtocol(major, minor)))
@@ -264,8 +292,8 @@ void PushGateway::Run() {
                     break;
                 }
 
-                const SubscriptionConfig *config = request.route_id && request.route_id <= routes_.size()
-                    ? routes_[request.route_id - 1] : nullptr;
+                const SubscriptionConfig *config = request.route_id && request.route_id <= snapshot.size()
+                    ? snapshot[request.route_id - 1].get() : nullptr;
                 unsigned status = 503;
                 PendingClaim incoming{config, request.sequence};
                 if (config && pending.size() < 8) {
@@ -295,7 +323,7 @@ void PushGateway::Run() {
                 break;
         }
 
-        ready_ = false;
+        ready_generation_ = 0;
         gateway.Close();
         for (const auto &claim : pending)
             if (!claim.authenticating)

@@ -8,7 +8,15 @@ extern "C" {
 #endif
 
 enum { MessagingMaxPayloadBytes = 32 * 1024, MessagingMaxAttributesBytes = 8 * 1024,
-       MessagingMaxMessageIdBytes = 256 };
+       MessagingMaxMessageIdBytes = 256, MessagingMaxConfigBytes = 64 * 1024 };
+// Management calls open msg:cfg on demand. JSON is UTF-8 without a terminator.
+Result messagingConfigAdd(const char *json, size_t size, bool persistent);
+Result messagingConfigRemovePublisher(const char *alias, bool persistent);
+Result messagingConfigRemoveSubscription(const char *alias, bool persistent);
+Result messagingConfigRemoveCredential(const char *alias, bool persistent);
+
+#define MESSAGING_RESULT_CREDENTIAL_IN_USE MAKERESULT(493, 7)
+
 typedef struct { Service session; } MessagingPublisher;
 typedef struct { Service session; } MessagingSubscription;
 typedef struct { Service session; } MessagingPublishOperation;

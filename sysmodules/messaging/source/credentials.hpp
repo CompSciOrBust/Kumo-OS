@@ -13,7 +13,8 @@ struct RequestCredential {
 };
 
 // Resolves all configured credential files while SYSTEM is mounted.
-bool LoadCredentials(Config &config, std::string &invalid_alias);
+bool LoadCredentials(Config &config, std::string &invalid_alias, const Config *reuse = nullptr);
+bool ValidateCredentialSource(const kumo::cloud::CredentialConfig &source);
 bool GetConfiguredGoogleToken(GoogleToken &source, std::string &token);
 
 } // namespace messaging

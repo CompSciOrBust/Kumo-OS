@@ -224,8 +224,14 @@ bool ParseConfig(std::string_view json, Config &out, std::string *invalid_alias,
 
     rapidjson::Document document;
     document.Parse<rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag>(json.data(), json.size());
-    if (document.HasParseError() || (settings && !settings->Resolve(document)) ||
-        !HasFields(document, {"version"}, {"push_enabled", "publishers", "subscriptions", "credentials"}) ||
+    return !document.HasParseError() && (!settings || settings->Resolve(document)) &&
+           ParseConfigDocument(document, out, invalid_alias);
+}
+
+bool ParseConfigDocument(const rapidjson::Document &document, Config &out, std::string *invalid_alias) {
+    if (invalid_alias)
+        invalid_alias->clear();
+    if (!HasFields(document, {"version"}, {"push_enabled", "publishers", "subscriptions", "credentials"}) ||
         !document["version"].IsUint() || document["version"].GetUint() != 1)
         return false;
 
@@ -244,8 +250,6 @@ bool ParseConfig(std::string_view json, Config &out, std::string *invalid_alias,
     if (document.HasMember("subscriptions") &&
         !ParseAliases(document["subscriptions"], credentials, parsed.subscriptions, ParseSubscription,
                       invalid_alias))
-        return false;
-    if (parsed.publishers.empty() && parsed.subscriptions.empty())
         return false;
 
     std::set<std::string_view> subscriptions;

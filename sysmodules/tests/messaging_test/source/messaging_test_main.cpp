@@ -78,11 +78,88 @@ bool Settle(MessagingSubscription &subscription, u64 receipt, bool ack) {
     return false;
 }
 
+void CheckConfiguration() {
+    constexpr auto alias = "cfg-runtime";
+    constexpr auto identity = "cfg-test-identity";
+    constexpr char fragment[] = R"({
+      "credentials":{"cfg-test-identity":{"type":"ec2_instance"}},
+      "publishers":{"cfg-runtime":{"provider":"aws","credential":"cfg-test-identity",
+        "topic":"https://sqs.eu-west-2.amazonaws.com/123456789012/cfg-test"}},
+      "subscriptions":{"cfg-runtime":{"provider":"aws","mode":"pull","credential":"cfg-test-identity",
+        "subscription":"https://sqs.eu-west-2.amazonaws.com/123456789012/cfg-test"}}
+    })";
+    Check(R_SUCCEEDED(messagingConfigAdd(fragment, sizeof(fragment) - 1, true)), "persist messaging aliases");
+    MessagingPublisher publisher{};
+    MessagingSubscription subscription{};
+    Check(R_SUCCEEDED(messagingOpenPublisher(alias, &publisher)), "open added publisher");
+    Check(R_SUCCEEDED(messagingOpenSubscription(alias, &subscription)), "open added pull subscription");
+    Check(messagingConfigRemoveCredential(identity, false) == MESSAGING_RESULT_CREDENTIAL_IN_USE,
+          "reject removal of live credential reference");
+    Check(R_SUCCEEDED(messagingConfigRemovePublisher(alias, false)), "hide publisher");
+    Check(R_SUCCEEDED(messagingConfigRemoveSubscription(alias, false)), "hide subscription");
+    Check(messagingConfigRemoveCredential(identity, true) == MESSAGING_RESULT_CREDENTIAL_IN_USE,
+          "reject removal of saved credential reference");
+    MessagingPublishOperation operation{};
+    Check(R_SUCCEEDED(messagingCreatePublishOperation(&publisher, &operation)), "use retired publisher handle");
+    messagingClosePublishOperation(&operation);
+    Event event{};
+    const Result readable = messagingGetReadableEvent(&subscription, &event);
+    Check(R_SUCCEEDED(readable), "use retired subscription handle");
+    if (R_SUCCEEDED(readable))
+        eventClose(&event);
+    messagingClosePublisher(&publisher);
+    messagingCloseSubscription(&subscription);
+    Check(R_FAILED(messagingOpenPublisher(alias, &publisher)), "hidden publisher unavailable");
+    Check(R_FAILED(messagingOpenSubscription(alias, &subscription)), "hidden subscription unavailable");
+    messagingClosePublisher(&publisher);
+    messagingCloseSubscription(&subscription);
+    Check(R_SUCCEEDED(messagingConfigRemovePublisher(alias, true)), "erase saved publisher");
+    Check(R_SUCCEEDED(messagingConfigRemoveSubscription(alias, true)), "erase saved subscription");
+    Check(R_SUCCEEDED(messagingConfigRemoveCredential(identity, true)), "erase unused credential");
+
+    constexpr char push[] = R"({"subscriptions":{"cfg-push":{"provider":"gcp","mode":"push",
+        "subscription":"projects/example/subscriptions/cfg-push",
+        "push":{"path":"/api/v1/messaging/cfg-push","audience":"example",
+                "service_account_email":"test@example.invalid"}}}})";
+    Check(R_SUCCEEDED(messagingConfigAdd(push, sizeof(push) - 1, false)), "add runtime push subscription");
+    Result rc = 1;
+    for (unsigned i = 0; i < 80; ++i) {
+        rc = messagingOpenSubscription("cfg-push", &subscription);
+        if (R_SUCCEEDED(rc))
+            break;
+        svcSleepThread(250000000);
+    }
+    Check(R_SUCCEEDED(rc), "open push subscription after gateway registration");
+    messagingCloseSubscription(&subscription);
+    Check(R_SUCCEEDED(messagingConfigRemoveSubscription("cfg-push", false)), "remove runtime push subscription");
+
+    constexpr char retained[] = R"({"publishers":{"cfg-saved":{"provider":"gcp",
+        "topic":"projects/example/topics/cfg-saved"}}})";
+    Check(R_SUCCEEDED(messagingConfigAdd(retained, sizeof(retained) - 1, true)), "persist publisher for next boot");
+}
+
 int main() {
     MessagingPublisher publisher{};
     MessagingSubscription subscription{};
     Result rc = 1;
     for (unsigned i = 0; i < 160; ++i) {
+        rc = messagingOpenPublisher("cfg-test-only", &publisher);
+        if (R_SUCCEEDED(rc)) {
+            messagingClosePublisher(&publisher);
+            if (R_SUCCEEDED(messagingOpenPublisher("cfg-saved", &publisher))) {
+                messagingClosePublisher(&publisher);
+                Check(true, "open persisted publisher after reboot");
+                Check(R_FAILED(messagingOpenSubscription("cfg-push", &subscription)),
+                      "runtime-only push alias absent after reboot");
+                messagingCloseSubscription(&subscription);
+            } else {
+                CheckConfiguration();
+            }
+            char line[100];
+            std::snprintf(line, sizeof(line), "[messaging_test] COMPLETE failures=%u\n", failures);
+            svcOutputDebugString(line, std::strlen(line));
+            return failures ? 1 : 0;
+        }
         rc = messagingOpenPublisher("jobs", &publisher);
         if (R_SUCCEEDED(rc))
             break;

@@ -17,7 +17,7 @@
     },
     "service_host": [],
     "service_access": [
-        "msg:in", "msg:out"
+        "msg:in", "msg:out", "msg:cfg"
     ],
     "kernel_capabilities": [
         {

@@ -50,7 +50,44 @@ Result Settle(MessagingSubscription *subscription, u64 receipt, MessagingStatus 
     const Result rc = call(subscription->session, receipt, status);
     return StoreStatus(rc, status, out);
 }
+Result ConfigDispatch(ConfigCommand command, std::string_view input) {
+    LocalSession root;
+    const Result rc = smGetService(&root.session, ConfigService);
+    if (R_FAILED(rc))
+        return rc;
+    return serviceDispatch(&root.session, static_cast<u32>(command),
+                           .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In},
+                           .buffers = {{input.data(), input.size()}});
+}
+
+Result RemoveConfigAlias(ConfigCommand command, const char *alias) {
+    const auto input = BoundedText(alias, MaxAlias);
+    return input.empty() ? BadInput : ConfigDispatch(command, input);
+}
 } // namespace
+
+Result messagingConfigAdd(const char *json, size_t size, bool persistent) {
+    static_assert(MessagingMaxConfigBytes == MaxConfigBytes);
+    if (!json || !size || size > MaxConfigBytes)
+        return BadInput;
+    return ConfigDispatch(persistent ? ConfigCommand::AddPersistent : ConfigCommand::Add, {json, size});
+}
+
+Result messagingConfigRemovePublisher(const char *alias, bool persistent) {
+    return RemoveConfigAlias(persistent ? ConfigCommand::RemovePublisherPersistent : ConfigCommand::RemovePublisher,
+                             alias);
+}
+
+Result messagingConfigRemoveSubscription(const char *alias, bool persistent) {
+    return RemoveConfigAlias(persistent ? ConfigCommand::RemoveSubscriptionPersistent : ConfigCommand::RemoveSubscription,
+                             alias);
+}
+
+Result messagingConfigRemoveCredential(const char *alias, bool persistent) {
+    static_assert(MESSAGING_RESULT_CREDENTIAL_IN_USE == MAKERESULT(ResultModule, static_cast<u32>(Error::InUse)));
+    return RemoveConfigAlias(persistent ? ConfigCommand::RemoveCredentialPersistent : ConfigCommand::RemoveCredential,
+                             alias);
+}
 
 Result messagingOpenPublisher(const char *alias, MessagingPublisher *out) {
     return Open(BoundedText(alias, MaxAlias), out, client::ConnectOutput, client::OpenPublisher);

@@ -47,9 +47,60 @@ bool GetConfiguredGoogleToken(GoogleToken &source, std::string &token) {
     return source.Get(token);
 }
 
-bool LoadCredentials(Config &config, std::string &invalid_alias) {
-    using namespace kumo::cloud;
+namespace {
+using namespace kumo::cloud;
+
+bool LoadIdentity(const CredentialConfig &source, RequestCredential &identity) {
+    switch (source.type) {
+        case CredentialType::Ec2Instance:
+        case CredentialType::GceInstance:
+            return true;
+        case CredentialType::AwsCredentialsFile:
+            return LoadAwsCredentials(source.path, source.profile, identity.aws);
+        case CredentialType::AwsSecretRef:
+            return LoadAwsSecretCredential(source.alias, source.profile, identity.aws);
+        case CredentialType::GcpSecretRef:
+        case CredentialType::GcpServiceAccountFile: {
+            if (R_FAILED(InitializeMessagingCrypto()))
+                return false;
+            ServiceAccount account;
+            const bool loaded = source.type == CredentialType::GcpSecretRef
+                ? LoadGoogleSecretCredential(source.alias, account)
+                : LoadGoogleServiceAccount(source.path, account);
+            if (!loaded)
+                return false;
+            identity.google = std::make_shared<GoogleToken>(std::move(account));
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
+bool ValidateCredentialSource(const CredentialConfig &source) {
+    RequestCredential identity;
+    if (source.type != CredentialType::AwsSecretRef || !source.profile.empty())
+        return LoadIdentity(source, identity);
+    auto typed = source;
+    typed.type = CredentialType::GcpSecretRef;
+    if (LoadIdentity(typed, identity))
+        return true;
+    typed.type = CredentialType::AwsSecretRef;
+    typed.profile = "default";
+    return LoadIdentity(typed, identity);
+}
+
+bool LoadCredentials(Config &config, std::string &invalid_alias, const Config *reuse) {
     std::vector<std::pair<CredentialConfig, std::shared_ptr<RequestCredential>>> loaded;
+    if (reuse) {
+        const auto keep = [&](const auto &entries) {
+            for (const auto &entry : entries)
+                if (entry.identity)
+                    loaded.emplace_back(entry.credential, entry.identity);
+        };
+        keep(reuse->publishers);
+        keep(reuse->subscriptions);
+    }
     const auto load = [&](auto &entry) {
         const auto &source = entry.credential;
         if (source.type == CredentialType::Ec2Instance || source.type == CredentialType::GceInstance)
@@ -63,23 +114,8 @@ bool LoadCredentials(Config &config, std::string &invalid_alias) {
 
         invalid_alias = entry.alias;
         auto identity = std::make_shared<RequestCredential>();
-        if (source.type == CredentialType::AwsCredentialsFile || source.type == CredentialType::AwsSecretRef) {
-            const bool loaded = source.type == CredentialType::AwsSecretRef
-                ? LoadAwsSecretCredential(source.alias, source.profile, identity->aws)
-                : LoadAwsCredentials(source.path, source.profile, identity->aws);
-            if (!loaded)
-                return false;
-        } else {
-            if (R_FAILED(InitializeMessagingCrypto()))
-                return false;
-            ServiceAccount account;
-            const bool loaded = source.type == CredentialType::GcpSecretRef
-                ? LoadGoogleSecretCredential(source.alias, account)
-                : LoadGoogleServiceAccount(source.path, account);
-            if (!loaded)
-                return false;
-            identity->google = std::make_shared<GoogleToken>(std::move(account));
-        }
+        if (!LoadIdentity(source, *identity))
+            return false;
         loaded.emplace_back(source, identity);
         entry.identity = std::move(identity);
         return true;

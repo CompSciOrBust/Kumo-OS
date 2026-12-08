@@ -9,8 +9,6 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
-#include <cerrno>
-#include <cstdio>
 
 namespace bucket {
 namespace {
@@ -18,9 +16,6 @@ using namespace kumo::cloud;
 using namespace kumo::ipc;
 using rapidjson::Document;
 
-constexpr char ConfigPath[] = "system:/bucket/config.json";
-constexpr char BackupPath[] = "system:/bucket/config.bak";
-constexpr char StagePath[] = "system:/bucket/config.tmp";
 constexpr CommandOptions mapped{.buffers = BufferMode::Mapped, .normal_map_alias = true};
 
 using Mutation = wire::ConfigCommand;
@@ -170,46 +165,6 @@ bool References(const Document &resolved, std::string_view alias) {
     return false;
 }
 
-bool ReadConfig(std::string &text) {
-    FILE *file = std::fopen(ConfigPath, "rb");
-    if (!file && errno == ENOENT)
-        return ReadFile(BackupPath, MaxConfigBytes, text);
-    if (!file)
-        return false;
-    std::fclose(file);
-    return ReadFile(ConfigPath, MaxConfigBytes, text);
-}
-
-Error SaveConfig(Runtime &runtime, const std::string &text) {
-    if (runtime.save_uncertain)
-        return Error::OutcomeUnknown;
-
-    FILE *file = std::fopen(StagePath, "wb");
-    if (!file)
-        return Error::Internal;
-    const bool written = std::fwrite(text.data(), 1, text.size(), file) == text.size();
-    if (std::fclose(file) || !written || R_FAILED(fsdevCommitDevice("system")))
-        return Error::Internal;
-
-    // Retain the previous config across the gap between FAT renames.
-    FILE *current = std::fopen(ConfigPath, "rb");
-    if (current) {
-        std::fclose(current);
-        if ((std::remove(BackupPath) && errno != ENOENT) || std::rename(ConfigPath, BackupPath))
-            return Error::Internal;
-    } else if (errno != ENOENT) {
-        return Error::Internal;
-    }
-
-    if (std::rename(StagePath, ConfigPath))
-        return Error::Internal; // Boot can still read the previous config from BackupPath.
-    if (R_FAILED(fsdevCommitDevice("system"))) {
-        runtime.save_uncertain = true;
-        return Error::OutcomeUnknown;
-    }
-    return Error::Ok;
-}
-
 Error Mutate(Runtime &runtime, Mutation operation, std::string_view input) {
     std::scoped_lock change(runtime.mutation_mutex);
     const bool add = operation == Mutation::Add || operation == Mutation::AddPersistent;
@@ -285,8 +240,9 @@ Error Mutate(Runtime &runtime, Mutation operation, std::string_view input) {
         std::vector<std::shared_ptr<RuntimeCredential>> boot_credentials;
         if (!Prepare(boot, boot_credentials))
             return Error::InvalidArgument;
-        if (const auto error = SaveConfig(runtime, text); error != Error::Ok)
-            return error;
+        const auto written = runtime.file.Save(text);
+        if (written != ConfigFile::WriteResult::Saved)
+            return written == ConfigFile::WriteResult::Uncertain ? Error::OutcomeUnknown : Error::Internal;
         runtime.saved_config = std::move(saved);
     }
 
@@ -341,7 +297,7 @@ bool ConfigRoot::Dispatch(ConcurrentRequest &request, ConcurrentReply &reply) {
 
 bool InitializeRuntime(Runtime &runtime, std::string &diagnostic) {
     std::string text;
-    if (!ReadConfig(text) || !ParseJson(text, runtime.saved_config)) {
+    if (!runtime.file.Read(MaxConfigBytes, text) || !ParseJson(text, runtime.saved_config)) {
         diagnostic = "configuration unavailable or invalid";
         return false;
     }

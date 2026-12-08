@@ -103,7 +103,7 @@ class PublishOperation final : public ServiceObject {
         std::memcpy(output.GetPointer(), result_.message_id.data(), result_.message_id.size());
     }
 
-    const PublisherConfig &config_;
+    const PublisherConfig config_;
     PublishWorker &worker_;
     kumo::Mutex mutex_;
     Event event_{};
@@ -137,7 +137,7 @@ class Publisher final : public ServiceObject {
     }
 
   private:
-    const PublisherConfig &config_;
+    const PublisherConfig config_;
     PublishWorker &worker_;
 };
 

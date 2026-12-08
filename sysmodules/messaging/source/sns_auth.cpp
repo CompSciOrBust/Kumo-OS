@@ -14,6 +14,8 @@ u64 Now() {
 } // namespace
 
 Result SnsAuth::Start() {
+    if (started_)
+        return 0;
     if (const auto result = InitializeMessagingCrypto(); R_FAILED(result))
         return result;
     const auto created = threadCreate(

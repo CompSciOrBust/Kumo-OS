@@ -11,7 +11,7 @@ SOURCES := source/bucket/client.cpp source/bucket/ipc.cpp \
     source/secrets/client.cpp source/secrets/api.cpp \
     source/cloud_metadata/client.cpp source/cloud_metadata/api.cpp source/cloud_metadata/aws_signing.cpp \
     source/api_gateway/client.cpp source/api_gateway/api.cpp \
-    source/devtools/client.cpp
+    source/devtools/client.cpp source/log.cpp
 OBJECTS := $(SOURCES:%.cpp=$(BUILD)/%.o)
 
 CPPFLAGS += -D__SWITCH__ -Iinclude -Iinternal/include -I$(DEVKITPRO)/libnx/include

@@ -20,6 +20,8 @@ class ObjectServer {
         // Counts converted roots and returned objects. Larger tables use the heap.
         size_t objects = DefaultObjects;
         size_t converted_domains = MaxDomains;
+        // Mapped-only AutoSelect services must advertise zero pointer space.
+        bool advertise_pointer_buffer = true;
     };
     struct Service {
         const char *name;

@@ -273,6 +273,11 @@ def main():
             f.write("# Programs started at boot by the launcher, in order. Written by scripts/build-os.py.\n")
             for module in boot:
                 f.write(f"{module.program_id():016x}  # {module.source}\n")
+        if any(module.name == "lm" for module in programs):
+            lm_dir = os.path.join(stage, "lm")
+            os.makedirs(lm_dir)
+            with open(os.path.join(lm_dir, "programs.json"), "w") as f:
+                json.dump({f"{m.program_id():016x}": m.name for m in programs}, f)
         run([sys.executable, "scripts/hzdisk.py", "put", image, "SYSTEM", stage, "/"], stdout=subprocess.DEVNULL)
 
     print(f"\nbuilt {os.path.relpath(image, ROOT)}")

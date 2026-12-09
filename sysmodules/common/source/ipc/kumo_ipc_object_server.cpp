@@ -246,7 +246,7 @@ bool ObjectServer::Process(size_t index, WorkerContext &worker, std::unique_lock
                                       &reply.move_handle, pending);
             break;
         case 3:
-            reply.Write<u16>(PointerBytes);
+            reply.Write<u16>(limits_.advertise_pointer_buffer ? PointerBytes : 0);
             break;
         default:
             reply.result = Unsupported;

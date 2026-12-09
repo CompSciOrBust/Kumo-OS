@@ -1,0 +1,6 @@
+{
+    "default": { "destinations": [] },
+    "programs": {
+        "hello_program": { "destinations": ["console", "file"] }
+    }
+}

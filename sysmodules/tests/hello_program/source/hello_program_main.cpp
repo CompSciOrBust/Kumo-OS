@@ -1,6 +1,7 @@
 /* A program installed as NCAs and started by pm and the loader. */
 #include <switch.h>
 #include <kumo/assert.hpp>
+#include <kumo/log.h>
 #include <kumo/result.hpp>
 #include <kumo/scope_exit.hpp>
 #include <algorithm>
@@ -16,7 +17,7 @@ namespace {
         va_start(args, fmt);
         const int len = std::vsnprintf(buf, sizeof(buf), fmt, args);
         va_end(args);
-        if (len > 0) svcOutputDebugString(buf, std::min<size_t>(len, sizeof(buf) - 1));
+        if (len > 0) logWrite(buf, std::min<size_t>(len, sizeof(buf) - 1));
     }
 
     char g_path[FS_MAX_PATH] = "/hello_program.txt";
@@ -64,6 +65,9 @@ extern "C" {
 }
 
 int main(int, char **) {
+    constexpr char before_init[] = "hello_program: logging before logInit\n";
+    logWrite(before_init, sizeof(before_init) - 1);
+    logInit();
     u64 program_id = 0, process_id = 0;
     KUMO_ABORT_RESULT(svcGetInfo(&program_id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0));
     KUMO_ABORT_RESULT(svcGetProcessId(&process_id, CUR_PROCESS_HANDLE));

@@ -1,3 +1,6 @@
+.DEFAULT_GOAL := all
+LIBKUMO_DIR := ../../../libkumo
+LIBKUMO := $(LIBKUMO_DIR)/build/libkumo.a
 # Independent devkitPro/libnx build for the hello program.
 # The module's release, debug and audit outputs follow the usual project layout.
 DEVKITPRO ?= /opt/devkitpro
@@ -15,7 +18,7 @@ TARGET := $(OUT)/hello_program
 
 SOURCES := source/hello_program_main.cpp
 OBJECTS := $(foreach src,$(SOURCES),$(BUILD)/$(subst ../../common/,common/,$(src)).o)
-INCLUDES := -I../../common/include -I../../.. -I$(DEVKITPRO)/libnx/include
+INCLUDES := -I$(LIBKUMO_DIR)/include -I../../common/include -I../../.. -I$(DEVKITPRO)/libnx/include
 # Debug and audit use the smaller optimization level; project assertions are
 # active in all variants and do not depend on Atmosphere build defines.
 OPTIMIZATION := $(if $(filter release,$(VARIANT)),-O2,-Os)
@@ -37,9 +40,9 @@ $(TARGET).npdm: hello_program.json
 	@mkdir -p $(OUT)
 	$(NPDMTOOL) $< $@
 
-$(TARGET).elf: $(OBJECTS)
+$(TARGET).elf: $(OBJECTS) $(LIBKUMO)
 	@mkdir -p $(OUT)
-	$(CXX) $(LDFLAGS) $(OBJECTS) -L$(DEVKITPRO)/libnx/lib -lnx -o $@
+	$(CXX) $(LDFLAGS) $(OBJECTS) $(LIBKUMO) -L$(DEVKITPRO)/libnx/lib -lnx -o $@
 
 define compile_source
 $(BUILD)/$(subst ../../common/,common/,$(1)).o: $(1)
@@ -51,3 +54,5 @@ $(foreach src,$(SOURCES),$(eval $(call compile_source,$(src))))
 -include $(OBJECTS:.o=.d)
 clean:
 	rm -rf $(BUILD) $(OUT)
+
+include $(LIBKUMO_DIR)/consumer.mk

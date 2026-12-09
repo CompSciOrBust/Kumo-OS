@@ -43,8 +43,7 @@ namespace kumo::platform {
         }
         return true;
     }
-    /* Bootloader-validated candidate; this does not grant hardware access.
-       The initial handoff accepts only exclusive, edge-triggered, active-high IRQs. */
+    /* Bootloader-validated ACPI event resources, backed by a kernel I/O permission. */
     struct AcpiGedCandidate {
         u64 physical_address;
         u64 size;

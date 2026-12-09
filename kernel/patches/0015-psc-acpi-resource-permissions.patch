@@ -51,7 +51,7 @@
 +            #if defined(ATMOSPHERE_BOARD_GENERIC_AARCH64)
 +            const auto &ged = ams::kern::board::generic::aarch64::g_ged_boot_info;
 +            const bool psc_ged = process.GetProgramId() == 0x0100000000000021ULL && ged.region_size != 0 &&
-+                interrupt_id == static_cast<int32_t>(ged.interrupt) && type == ams::svc::InterruptType_Edge;
++                interrupt_id == static_cast<int32_t>(ged.interrupt) && type == (ged.triggering ? ams::svc::InterruptType_Edge : ams::svc::InterruptType_Level);
 +            R_UNLESS(process.IsPermittedInterrupt(interrupt_id) || psc_ged, svc::ResultNotFound());
 +            #else
              R_UNLESS(process.IsPermittedInterrupt(interrupt_id), svc::ResultNotFound());

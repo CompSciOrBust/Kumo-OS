@@ -13,6 +13,7 @@
 #include "horizon_boot_params.h"
 #include "efi_utils.h"
 #include "catalog_adapter.h"
+#include "pl061_resources.h"
 
 /* No real device accesses during discovery, including regions that overlap
  * catalog backing. A denied MMIO operation invalidates all probe results. */
@@ -51,6 +52,22 @@ typedef struct {
 } GedDiscovery;
 
 static GedDiscovery g_ged;
+
+typedef struct {
+    Pl061Resources resources;
+    unsigned int count;
+} GpioDiscovery;
+
+static uacpi_iteration_decision probe_pl061(void *ctx, uacpi_namespace_node *node, uacpi_u32 depth) {
+    (void)depth;
+    GpioDiscovery *gpio = ctx;
+    Pl061Resources resources;
+    if (read_pl061_resources(node, &resources)) {
+        gpio->resources = resources;
+        ++gpio->count;
+    }
+    return UACPI_ITERATION_DECISION_CONTINUE;
+}
 typedef struct {
     uacpi_u32 count;
 } ProbeSemaphore;
@@ -368,8 +385,8 @@ static int overlap(ULL a, ULL len, ULL b, ULL b_len) {
 
 static int candidate_is_safe(EFI_BOOT_SERVICES *bs, const KBootParameters *p) {
     if (!g_ged.region_size || g_ged.region_base > ~0ULL - g_ged.region_size || g_ged.interrupt < 32 || g_ged.interrupt >= 1020 ||
-        g_ged.triggering != UACPI_TRIGGERING_EDGE || g_ged.polarity != UACPI_POLARITY_ACTIVE_HIGH ||
-        g_ged.sharing != UACPI_EXCLUSIVE) {
+        (g_ged.triggering != UACPI_TRIGGERING_EDGE && g_ged.triggering != UACPI_TRIGGERING_LEVEL) ||
+        g_ged.polarity != UACPI_POLARITY_ACTIVE_HIGH || g_ged.sharing != UACPI_EXCLUSIVE) {
         return 0;
     }
     ULL page = g_ged.region_base & ~4095ULL;
@@ -451,10 +468,11 @@ static int discover_ged(EFI_TEXT_OUT *console) {
     print_hex_labeled(console, "GED regions:", g_ged.region_count);
     print_hex_labeled(console, "GED IRQs:", g_ged.interrupt_count);
     print_hex_labeled(console, "Discovery denied:", g_denied);
-    return !g_denied && g_ged.device_count == 1 && g_ged.region_count == 1 && g_ged.interrupt_count == 1;
+    return !g_denied && g_ged.device_count == 1 && g_ged.region_count == 1 &&
+           g_ged.interrupt_count == 1 && g_ged.triggering == UACPI_TRIGGERING_EDGE;
 }
 
-/* Discover a single GED; no mapping or interrupt is granted here. */
+/* Discover one ACPI event source. The kernel controls access to its resources. */
 void horizon_discover_acpi(EFI_BOOT_SERVICES *bs, EFI_TEXT_OUT *console, const void *catalog, unsigned int size,
                            KBootParameters *params) {
     g_bs = bs;
@@ -472,7 +490,19 @@ void horizon_discover_acpi(EFI_BOOT_SERVICES *bs, EFI_TEXT_OUT *console, const v
         print(console, "[acpi discovery] invalid catalog\n");
         goto out;
     }
-    const int discovered = discover_ged(console);
+    int discovered = discover_ged(console);
+    if (!discovered && !g_denied) {
+        GpioDiscovery gpio = {0};
+        if (uacpi_find_devices(PL061_ACPI_ID, probe_pl061, &gpio) == UACPI_STATUS_OK && gpio.count == 1) {
+            g_ged.region_base = gpio.resources.base;
+            g_ged.region_size = gpio.resources.size;
+            g_ged.interrupt = gpio.resources.irq;
+            g_ged.triggering = UACPI_TRIGGERING_LEVEL;
+            g_ged.polarity = UACPI_POLARITY_ACTIVE_HIGH;
+            g_ged.sharing = UACPI_EXCLUSIVE;
+            discovered = 1;
+        }
+    }
     uacpi_state_reset();
     print_hex_labeled(console, "Discovery allocs:", g_allocations);
 #ifdef HORIZON_ACPI_PROBE_TEST_CONFLICT
@@ -487,7 +517,9 @@ void horizon_discover_acpi(EFI_BOOT_SERVICES *bs, EFI_TEXT_OUT *console, const v
         params->ged_polarity = g_ged.polarity;
         params->ged_sharing = g_ged.sharing;
         params->ged_magic = HORIZON_BOOT_GED_MAGIC;
-        print(console, "[acpi discovery] GED handoff prepared\n");
+        print(console, g_ged.triggering == UACPI_TRIGGERING_LEVEL
+                           ? "[acpi discovery] PL061 handoff prepared\n"
+                           : "[acpi discovery] GED handoff prepared\n");
     } else {
         print(console, "[acpi discovery] GED handoff unavailable\n");
     }

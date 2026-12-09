@@ -50,7 +50,7 @@ namespace ams::kern {
                 p->ged_region_size <= 0x1000 &&
                 (p->ged_region_base & 0xfff) + p->ged_region_size <= 0x1000 &&
                 p->ged_interrupt >= 32 && p->ged_interrupt < 1020 &&
-                p->ged_triggering == 1 && p->ged_polarity == 0 && p->ged_sharing == 0 && p->ged_reserved == 0) {
+                p->ged_triggering <= 1 && p->ged_polarity == 0 && p->ged_sharing == 0 && p->ged_reserved == 0) {
                 g_ged_boot_info = { p->ged_region_base, p->ged_region_size, p->ged_interrupt,
                                     p->ged_triggering, p->ged_polarity, p->ged_sharing };
             }

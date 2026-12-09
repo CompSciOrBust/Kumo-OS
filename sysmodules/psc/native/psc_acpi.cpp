@@ -1,4 +1,4 @@
-/* PSC's ACPI host: immutable boot tables plus the one authorized GED region. */
+/* PSC's ACPI host: immutable boot tables plus one authorized event device. */
 #include <switch.h>
 #include <kumo/acpi_catalog.hpp>
 #include <kumo/platform.hpp>
@@ -11,6 +11,7 @@
 #include "psc_pm_manager.hpp"
 #include "../source/psc_log.hpp"
 #include "../source/acpi/catalog_adapter.h"
+#include "../source/acpi/pl061_resources.h"
 #include <cstdlib>
 #include <algorithm>
 #include <memory>
@@ -37,6 +38,51 @@ constexpr u64 RequestShutdown = 1;
 PscAcpiTableView g_view = {};
 kumo::platform::AcpiGedCandidate g_ged = {};
 uintptr_t g_mmio = 0;
+Pl061Resources g_gpio = {};
+uacpi_namespace_node *g_gpio_node = nullptr;
+
+constexpr unsigned GpioDirection = 0x400;
+constexpr unsigned GpioSense = 0x404;
+constexpr unsigned GpioBothEdges = 0x408;
+constexpr unsigned GpioEvent = 0x40c;
+constexpr unsigned GpioEnable = 0x410;
+constexpr unsigned GpioMaskedStatus = 0x418;
+constexpr unsigned GpioClear = 0x41c;
+
+volatile u32 &GpioRegister(unsigned offset) {
+    return *reinterpret_cast<volatile u32 *>(g_mmio + offset);
+}
+
+void SetGpioEventsEnabled(bool enabled) {
+    const u32 pins = g_gpio.pins;
+    GpioRegister(GpioEnable) = GpioRegister(GpioEnable) & ~pins;
+    if (enabled) {
+        GpioRegister(GpioDirection) = GpioRegister(GpioDirection) & ~pins;
+        GpioRegister(GpioSense) = GpioRegister(GpioSense) & ~pins;
+        GpioRegister(GpioBothEdges) = GpioRegister(GpioBothEdges) & ~pins;
+        GpioRegister(GpioEvent) = (GpioRegister(GpioEvent) & ~pins) | g_gpio.active_high;
+        GpioRegister(GpioClear) = pins;
+        GpioRegister(GpioEnable) = GpioRegister(GpioEnable) | pins;
+    }
+}
+
+uacpi_status HandleGpioEvents() {
+    const u32 pending = GpioRegister(GpioMaskedStatus) & g_gpio.pins;
+    GpioRegister(GpioClear) = pending;
+    for (unsigned pin = 0; pin < 8; ++pin) {
+        if (!(pending & (1u << pin)))
+            continue;
+        char method[] = "_E00";
+        method[3] = static_cast<char>('0' + pin);
+        uacpi_namespace_node *node = nullptr;
+        if (uacpi_namespace_node_find(g_gpio_node, method, &node) != UACPI_STATUS_OK)
+            continue;
+        const auto status = uacpi_execute_simple(g_gpio_node, method);
+        if (status != UACPI_STATUS_OK)
+            return status;
+    }
+    return UACPI_STATUS_OK;
+}
 uacpi_namespace_node *g_ged_node = nullptr;
 uacpi_namespace_node *g_power_nodes[16] = {};
 size_t g_power_count = 0;
@@ -124,24 +170,28 @@ void IrqThread(void *) {
         }
         g_button_pending = false;
         g_resource_denied = false;
-        uacpi_object *irq = uacpi_object_create_integer(g_ged.interrupt);
-        if (!irq) {
-            Log("[psc] ACPI event allocation failed\n");
-            return;
-        }
-        uacpi_object_array args = {&irq, 1};
         uacpi_status status;
-        uacpi_namespace_node *method = nullptr;
-        const char digits[] = "0123456789ABCDEF";
-        char edge_method[] = "_E00";
-        edge_method[2] = digits[(g_ged.interrupt >> 4) & 15];
-        edge_method[3] = digits[g_ged.interrupt & 15];
-        if (g_ged.interrupt < 255 && uacpi_namespace_node_find(g_ged_node, edge_method, &method) == UACPI_STATUS_OK) {
-            status = uacpi_execute_simple(g_ged_node, edge_method);
+        if (g_gpio_node) {
+            status = HandleGpioEvents();
         } else {
-            status = uacpi_execute(g_ged_node, "_EVT", &args);
+            uacpi_object *irq = uacpi_object_create_integer(g_ged.interrupt);
+            if (!irq) {
+                Log("[psc] ACPI event allocation failed\n");
+                return;
+            }
+            uacpi_object_array args = {&irq, 1};
+            uacpi_namespace_node *method = nullptr;
+            const char digits[] = "0123456789ABCDEF";
+            char edge_method[] = "_E00";
+            edge_method[2] = digits[(g_ged.interrupt >> 4) & 15];
+            edge_method[3] = digits[g_ged.interrupt & 15];
+            if (g_ged.interrupt < 255 && uacpi_namespace_node_find(g_ged_node, edge_method, &method) == UACPI_STATUS_OK) {
+                status = uacpi_execute_simple(g_ged_node, edge_method);
+            } else {
+                status = uacpi_execute(g_ged_node, "_EVT", &args);
+            }
+            uacpi_object_unref(irq);
         }
-        uacpi_object_unref(irq);
         if (g_resource_denied) {
             Log("[psc] ACPI event used an unsupported resource\n");
         } else if (status != UACPI_STATUS_OK) {
@@ -184,6 +234,17 @@ uacpi_iteration_decision FindGed(void *, uacpi_namespace_node *node, uacpi_u32) 
     uacpi_free_resources(resources);
     return g_ged_node ? UACPI_ITERATION_DECISION_BREAK : UACPI_ITERATION_DECISION_CONTINUE;
 }
+uacpi_iteration_decision FindGpio(void *, uacpi_namespace_node *node, uacpi_u32) {
+    Pl061Resources resources;
+    if (read_pl061_resources(node, &resources) && resources.base == g_ged.physical_address &&
+        resources.size == g_ged.size && resources.irq == g_ged.interrupt) {
+        g_gpio = resources;
+        g_gpio_node = node;
+        return UACPI_ITERATION_DECISION_BREAK;
+    }
+    return UACPI_ITERATION_DECISION_CONTINUE;
+}
+
 } // namespace
 
 extern "C" {
@@ -466,7 +527,10 @@ bool InitializeAcpiNamespace() {
     if (st == UACPI_STATUS_OK) {
         st = uacpi_find_devices("PNP0C0C", FindPowerButton, nullptr);
     }
-    if (st == UACPI_STATUS_OK && g_ged_node && g_power_count) {
+    if (st == UACPI_STATUS_OK && !g_ged_node) {
+        st = uacpi_find_devices(PL061_ACPI_ID, FindGpio, nullptr);
+    }
+    if (st == UACPI_STATUS_OK && (g_ged_node || g_gpio_node) && g_power_count) {
         st = uacpi_install_notify_handler(uacpi_namespace_root(), OnNotify, nullptr);
     }
     g_initializing = false;
@@ -478,7 +542,7 @@ bool InitializeAcpiNamespace() {
         Log("[psc] ACPI initialization reported a warning or denied resource access\n");
         return false;
     }
-    if (!g_ged_node || !g_power_count || g_too_many_power_buttons) {
+    if ((!g_ged_node && !g_gpio_node) || !g_power_count || g_too_many_power_buttons) {
         Log("[psc] ACPI GED or power-button namespace is unsupported\n");
         return false;
     }
@@ -491,6 +555,7 @@ Result StartAcpiThreads() {
     bool power_created = false;
     bool irq_created = false;
     bool power_started = false;
+    bool gpio_enabled = false;
     s32 priority = 0;
     if (R_SUCCEEDED(rc)) {
         rc = svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
@@ -505,7 +570,19 @@ Result StartAcpiThreads() {
         irq_created = R_SUCCEEDED(rc);
     }
     if (R_SUCCEEDED(rc)) {
-        rc = svcCreateInterruptEvent(&g_irq, g_ged.interrupt, 0);
+        /* PL061 aggregates pin edges onto a level-triggered parent IRQ. */
+        constexpr u32 InterruptEdge = 0;
+        constexpr u32 InterruptLevel = 1;
+        rc = svcCreateInterruptEvent(&g_irq, g_ged.interrupt, g_gpio_node ? InterruptLevel : InterruptEdge);
+    }
+    if (R_SUCCEEDED(rc) && g_gpio_node) {
+        if (!g_mmio) {
+            rc = kumo::platform::MapIo(&g_mmio, g_ged.physical_address, g_ged.size);
+        }
+        if (R_SUCCEEDED(rc)) {
+            SetGpioEventsEnabled(true);
+            gpio_enabled = true;
+        }
     }
     if (R_SUCCEEDED(rc)) {
         rc = threadStart(&g_shutdown_thread);
@@ -515,6 +592,8 @@ Result StartAcpiThreads() {
         rc = threadStart(&g_irq_thread);
     }
     if (R_FAILED(rc)) {
+        if (gpio_enabled)
+            SetGpioEventsEnabled(false);
         Log("[psc] ACPI interrupt setup failed: 0x%x\n", rc);
         if (g_irq != INVALID_HANDLE) {
             svcCloseHandle(g_irq);
@@ -561,6 +640,9 @@ void StartAcpiEvents() {
     /* The IRQ worker uses both table buffers for the lifetime of PSC. */
     catalog.release();
     xsdt.release();
-    Log("[psc] ACPI GED ready: IRQ %u\n", g_ged.interrupt);
+    if (g_gpio_node)
+        Log("[psc] ACPI PL061 ready: IRQ %u, pins 0x%x\n", g_ged.interrupt, g_gpio.pins);
+    else
+        Log("[psc] ACPI GED ready: IRQ %u\n", g_ged.interrupt);
 }
 } // namespace kumo::horizon::psc::srv

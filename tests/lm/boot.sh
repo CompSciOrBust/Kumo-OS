@@ -17,6 +17,7 @@ echo '{"programs":{"0x0100000000001000":{"destinations":["file"],"file":"system:
 python3 scripts/hzdisk.py put "$img" SYSTEM "$work/only.json" /lm/config.json
 boot
 grep -Fq "hello_program: logging before logInit" "$work/console"
+grep -Fq "hello_program: LM reader PASS" "$work/console"
 if grep -Fq '[hello_program]' "$work/console"; then exit 1; fi
 python3 scripts/hzdisk.py get "$img" SYSTEM /logs/only.log "$work/only.log"
 grep -Fq 'SD card: PASS' "$work/only.log"

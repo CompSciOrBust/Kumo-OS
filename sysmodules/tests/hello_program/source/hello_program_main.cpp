@@ -67,7 +67,8 @@ extern "C" {
 int main(int, char **) {
     constexpr char before_init[] = "hello_program: logging before logInit\n";
     logWrite(before_init, sizeof(before_init) - 1);
-    logInit();
+    const bool lm_available = logInit();
+    if (lm_available) KUMO_ABORT_RESULT(logReaderStart());
     u64 program_id = 0, process_id = 0;
     KUMO_ABORT_RESULT(svcGetInfo(&program_id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0));
     KUMO_ABORT_RESULT(svcGetProcessId(&process_id, CUR_PROCESS_HANDLE));
@@ -75,5 +76,19 @@ int main(int, char **) {
     const Result rc = UseSdCard();
     Log("[hello_program] wrote and read back a file on the SD card: %s (rc=0x%x)\n",
         R_SUCCEEDED(rc) ? "PASS" : "FAIL", rc);
+    if (lm_available) {
+        char captured[512];
+        size_t size = 0;
+        u32 drops = 0;
+        KUMO_ABORT_RESULT(logReaderGet(captured, sizeof(captured) - 1, &size, &drops));
+        captured[size] = '\0';
+        KUMO_ASSERT(drops == 0 && std::strstr(captured, "[hello_program] running:") &&
+                    std::strstr(captured, "wrote and read back a file"));
+        KUMO_ABORT_RESULT(logReaderGet(captured, sizeof(captured), &size, &drops));
+        KUMO_ASSERT(size == 0 && drops == 0);
+        KUMO_ABORT_RESULT(logReaderStop());
+        constexpr char passed[] = "hello_program: LM reader PASS\n";
+        svcOutputDebugString(passed, sizeof(passed) - 1);
+    }
     return R_SUCCEEDED(rc) ? 0 : 1;
 }

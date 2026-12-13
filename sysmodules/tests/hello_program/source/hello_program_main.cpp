@@ -24,26 +24,41 @@ namespace {
 
     Result ReadProgramRomFs(u64 program_id) {
         constexpr char Text[] = "hello from RomFS";
-        char path[FS_MAX_PATH] = "/message.txt";
         KUMO_TRY(fsInitialize());
         kumo::ScopeExit close_fs([] { fsExit(); });
 
+        auto read_message = [&](FsFileSystem &romfs) -> Result {
+            kumo::ScopeExit close_romfs([&] { fsFsClose(&romfs); });
+            char path[FS_MAX_PATH] = "/message.txt";
+            FsFile file{};
+            KUMO_TRY(fsFsOpenFile(&romfs, path, FsOpenMode_Read, &file));
+            kumo::ScopeExit close_file([&] { fsFileClose(&file); });
+            char bytes[sizeof(Text)]{};
+            u64 read = 0;
+            KUMO_TRY(fsFileRead(&file, 0, bytes, sizeof(bytes), FsReadOption_None, &read));
+            KUMO_UNLESS(read == sizeof(Text) - 1 && std::memcmp(bytes, Text, read) == 0, MAKERESULT(2, 4000));
+            return 0;
+        };
+
         FsFileSystem romfs{};
         KUMO_TRY(fsOpenDataFileSystemByCurrentProcess(&romfs));
-        kumo::ScopeExit close_romfs([&] { fsFsClose(&romfs); });
-        FsFile file{};
-        KUMO_TRY(fsFsOpenFile(&romfs, path, FsOpenMode_Read, &file));
-        kumo::ScopeExit close_file([&] { fsFileClose(&file); });
-        char bytes[sizeof(Text)]{};
-        u64 read = 0;
-        KUMO_TRY(fsFileRead(&file, 0, bytes, sizeof(bytes), FsReadOption_None, &read));
-        KUMO_UNLESS(read == sizeof(Text) - 1 && std::memcmp(bytes, Text, read) == 0, MAKERESULT(2, 4000));
+        KUMO_TRY(read_message(romfs));
+        KUMO_TRY(fsOpenDataFileSystemByProgramId(&romfs, program_id));
+        KUMO_TRY(read_message(romfs));
+        const Result missing = fsOpenDataFileSystemByProgramId(&romfs, UINT64_MAX);
+        if (R_SUCCEEDED(missing))
+            fsFsClose(&romfs);
+        KUMO_UNLESS(kumo::IsResult(missing, MAKERESULT(2, 1002)), MAKERESULT(2, 4000));
+
+        constexpr char passed[] = "[hello_program] RomFS filesystem by program ID: PASS\n";
+        svcOutputDebugString(passed, sizeof(passed) - 1);
 
         KUMO_TRY(romfsMountDataStorageFromProgram(program_id, "fixture_rom"));
         kumo::ScopeExit unmount([] { romfsUnmount("fixture_rom"); });
         FILE *stream = std::fopen("fixture_rom:/message.txt", "rb");
         KUMO_UNLESS(stream != nullptr, MAKERESULT(2, 4000));
         kumo::ScopeExit close_stream([&] { std::fclose(stream); });
+        char bytes[sizeof(Text)]{};
         const size_t size = std::fread(bytes, 1, sizeof(bytes), stream);
         KUMO_UNLESS(size == sizeof(Text) - 1 && std::memcmp(bytes, Text, size) == 0, MAKERESULT(2, 4000));
         return 0;

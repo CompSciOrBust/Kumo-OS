@@ -120,6 +120,14 @@ Result OpenContent(ConcurrentReply &reply, InBuffer buffer, u32 type, u64 progra
     return ReturnFileSystem(reply, std::move(fs));
 }
 
+Result OpenProgramRomFileSystem(ConcurrentReply &reply, const registry::ProgramInfo &program) {
+    std::shared_ptr<IStorage> storage;
+    KUMO_TRY(content::OpenProgramRomStorage(&storage, program.program_id, program.storage_id));
+    Fs fs;
+    KUMO_TRY(nca::MountRomFileSystem(&fs, std::move(storage)));
+    return ReturnFileSystem(reply, std::move(fs));
+}
+
 Result ReadExtra(OutBuffer buffer, SaveDataSpaceId space, const SaveDataAttribute &attribute) {
     KUMO_UNLESS(buffer.GetSize() == sizeof(SaveDataExtraData), ResultInvalidArgument());
     SaveDataExtraData data{};
@@ -245,16 +253,18 @@ class Proxy final : public ServiceObject {
                         [](Proxy &self, const NoData &, NoData &, auto &args) -> Result {
                             registry::ProgramInfo program{};
                             KUMO_TRY(self.GetCurrentProgram(&program));
-                            std::shared_ptr<IStorage> storage;
-                            KUMO_TRY(content::OpenProgramRomStorage(&storage, program.program_id, program.storage_id));
-                            Fs fs;
-                            KUMO_TRY(nca::MountRomFileSystem(&fs, std::move(storage)));
-                            return ReturnFileSystem(args.reply, std::move(fs));
+                            return OpenProgramRomFileSystem(args.reply, program);
                         }>(2),
             MakeCommand<Proxy, LegacyContentRequest, NoData, 1, 0,
                         [](Proxy &, const LegacyContentRequest &in, NoData &, auto &args) {
                             return OpenContent(args.reply, args.In(0), in.type, in.program_id);
                         }>(8, PathBuffer),
+            MakeCommand<Proxy, u64, NoData, 0, 0,
+                        [](Proxy &, u64 id, NoData &, auto &args) -> Result {
+                            registry::ProgramInfo program{};
+                            KUMO_UNLESS(registry::GetProgramInfoByProgramId(&program, {id}), ResultTargetNotFound());
+                            return OpenProgramRomFileSystem(args.reply, program);
+                        }>(9),
             MakeCommand<Proxy, ContentRequest, NoData, 1, 0,
                         [](Proxy &, const ContentRequest &in, NoData &, auto &args) {
                             return OpenContent(args.reply, args.In(0), in.type, in.program_id);
@@ -454,6 +464,7 @@ class Proxy final : public ServiceObject {
             if (hosversionBefore(4, 0, 0))
                 return false;
             break;
+        case 9:
         case 32:
         case 57:
         case 201:

@@ -2,7 +2,6 @@
 constexpr UnimplementedCommand UnimplementedProxyCommands[] = {
     {0, 0, MAKEHOSVERSION(1, 0, 0)}, // OpenFileSystem
     {7, MAKEHOSVERSION(2, 0, 0), UINT32_MAX}, // OpenFileSystemWithPatch
-    {9, MAKEHOSVERSION(3, 0, 0), UINT32_MAX}, // OpenDataFileSystemByProgramId
     {17, 0, UINT32_MAX}, // OpenHostFileSystem
     {24, 0, UINT32_MAX}, // RegisterSaveDataFileSystemAtomicDeletion
     {30, 0, UINT32_MAX}, // OpenGameCardStorage

@@ -229,6 +229,11 @@ class FileSystem final : public ServiceObject {
 };
 }
 
+Result ReturnFile(ConcurrentReply &reply, std::shared_ptr<fs::fsa::IFileSystem> owner,
+                  std::unique_ptr<fs::fsa::IFile> file) {
+    return ReturnObject<File>(reply, std::move(owner), std::move(file));
+}
+
 Result ReturnFileSystem(ConcurrentReply &reply, std::shared_ptr<fs::fsa::IFileSystem> fs) {
     return ReturnObject<FileSystem>(reply, std::move(fs));
 }

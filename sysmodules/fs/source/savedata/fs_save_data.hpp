@@ -32,6 +32,10 @@ namespace kumo::horizon::hzfs::savedata {
     Result OpenApplicationSaveData(std::shared_ptr<fs::fsa::IFileSystem> *out, fs::SaveDataSpaceId space_id,
                                    const fs::SaveDataAttribute &attribute, bool read_only);
 
+    Result OpenSaveDataMetaFile(std::unique_ptr<fs::fsa::IFile> *out,
+                                std::shared_ptr<fs::fsa::IFileSystem> *out_owner, fs::SaveDataSpaceId space,
+                                const fs::SaveDataAttribute &attribute, u32 type);
+
     /* Delete a save data and everything in it. */
     Result DeleteSaveData(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute);
 

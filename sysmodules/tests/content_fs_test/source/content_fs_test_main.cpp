@@ -223,6 +223,57 @@ void TestApplicationSaveQueries(const FsSaveDataAttribute &attribute, FsSaveData
     Check("no match for a different user", R_SUCCEEDED(rc) && count == 0, rc);
 }
 
+void TestSaveMetaFile(FsSaveDataSpaceId space, const FsSaveDataAttribute &attribute, const FsSaveDataMetaInfo &meta) {
+    auto open = [&](FsFile *out, u32 type) -> Result {
+        const struct {
+            u8 space;
+            u8 pad[3];
+            u32 type;
+            FsSaveDataAttribute attribute;
+        } request{static_cast<u8>(space), {}, type, attribute};
+        return serviceDispatchIn(fsGetServiceSession(), 80, request,
+            .out_num_objects = 1, .out_objects = &out->s);
+    };
+
+    FsFile file{};
+    Result rc = open(&file, FsSaveDataMetaType_ExtensionContext);
+    Check("missing save meta type returns PathNotFound", kumo::IsResult(rc, MAKERESULT(2, 1)), rc);
+    if (R_SUCCEEDED(rc)) fsFileClose(&file);
+    rc = open(&file, FsSaveDataMetaType_None);
+    Check("None is invalid for opening save meta", kumo::IsResult(rc, MAKERESULT(2, 6001)), rc);
+    if (R_SUCCEEDED(rc)) fsFileClose(&file);
+
+    rc = open(&file, meta.type);
+    Check("open save thumbnail as IFile", R_SUCCEEDED(rc), rc);
+    if (R_FAILED(rc)) return;
+
+    s64 size = 0;
+    rc = fsFileGetSize(&file, &size);
+    Check("thumbnail has the requested size", R_SUCCEEDED(rc) && size == meta.size, rc);
+    const s64 offset = meta.size - 4;
+    char readback[4]{1, 1, 1, 1};
+    u64 count = 0;
+    rc = fsFileRead(&file, offset, readback, sizeof(readback), FsReadOption_None, &count);
+    Check("thumbnail is initialized to zero",
+          R_SUCCEEDED(rc) && count == sizeof(readback) && std::memcmp(readback, "\0\0\0\0", sizeof(readback)) == 0, rc);
+
+    rc = fsDeleteSaveDataFileSystemBySaveDataAttribute(space, &attribute);
+    Check("open thumbnail prevents save deletion", kumo::IsResult(rc, MAKERESULT(2, 7)), rc);
+
+    constexpr char contents[] = "meta";
+    rc = fsFileWrite(&file, offset, contents, sizeof(readback), FsWriteOption_Flush);
+    Check("write to thumbnail", R_SUCCEEDED(rc), rc);
+    fsFileClose(&file);
+
+    rc = open(&file, meta.type);
+    if (R_SUCCEEDED(rc)) {
+        rc = fsFileRead(&file, offset, readback, sizeof(readback), FsReadOption_None, &count);
+        fsFileClose(&file);
+    }
+    Check("thumbnail contents persist across opens",
+          R_SUCCEEDED(rc) && count == sizeof(readback) && std::memcmp(readback, contents, sizeof(readback)) == 0, rc);
+}
+
 void TestApplicationSave() {
     constexpr auto space = FsSaveDataSpaceId_User;
     constexpr AccountUid user{{1, 2}}, other_user{{2, 1}};
@@ -249,6 +300,7 @@ void TestApplicationSave() {
     });
 
     TestApplicationSaveQueries(attribute, space);
+    TestSaveMetaFile(space, attribute, meta);
 
     rc = fsCreateSaveDataFileSystem(&attribute, &creation, &meta);
     Check("duplicate application save", kumo::IsResult(rc, MAKERESULT(2, 2)), rc);

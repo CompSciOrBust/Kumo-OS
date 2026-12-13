@@ -13,6 +13,16 @@ namespace kumo::horizon::hzfs::savedata {
         constexpr const char SaveDirectory[] = "/save";
         constexpr const char ExtraDataName[] = "extra";
         constexpr const char LockFileName[]  = ".lock";
+        constexpr const char ThumbnailName[] = "meta1";
+        constexpr const char ExtensionContextName[] = "meta2";
+
+        const char *GetMetaFileName(u32 type) {
+            switch (type) {
+                case 1: return ThumbnailName;
+                case 2: return ExtensionContextName;
+                default: return nullptr;
+            }
+        }
 
         constexpr size_t SavePathLengthMax = 96;
 
@@ -251,10 +261,20 @@ namespace kumo::horizon::hzfs::savedata {
         KUMO_TRY(CreateDirectoryIfMissing(volume_fs.get(), path));
 
         if (meta.type != 0) {
-            MakeSavePath(path, sizeof(path), space, attribute, meta.type == 1 ? "meta1" : "meta2");
+            MakeSavePath(path, sizeof(path), space, attribute, GetMetaFileName(meta.type));
             fs::Path meta_path;
             KUMO_TRY(MakePath(std::addressof(meta_path), path));
             KUMO_TRY(volume_fs->CreateFile(meta_path, meta.size, 0));
+            std::unique_ptr<fs::fsa::IFile> file;
+            KUMO_TRY(volume_fs->OpenFile(&file, meta_path, fs::OpenMode_Write));
+            /* FatFs can allocate clusters without clearing their previous contents. */
+            static constexpr std::byte zeros[4096] = {};
+            for (u64 offset = 0; offset < meta.size;) {
+                const size_t size = std::min<u64>(sizeof(zeros), meta.size - offset);
+                KUMO_TRY(file->Write(offset, zeros, size, fs::WriteOption::None));
+                offset += size;
+            }
+            KUMO_TRY(file->Flush());
         }
 
         *extra_data = {};
@@ -328,6 +348,31 @@ namespace kumo::horizon::hzfs::savedata {
         return OpenSaveData(out, space_id, attribute, read_only);
     }
 
+    Result OpenSaveDataMetaFile(std::unique_ptr<fs::fsa::IFile> *out,
+                                std::shared_ptr<fs::fsa::IFileSystem> *out_owner, fs::SaveDataSpaceId space,
+                                const fs::SaveDataAttribute &attribute, u32 type) {
+        const char *name = GetMetaFileName(type);
+        KUMO_UNLESS(name != nullptr, fs::ResultInvalidArgument());
+        KUMO_TRY(attribute.type == fs::SaveDataType::System ? CheckAttribute(attribute) : CheckApplicationAttribute(attribute));
+
+        fat::Volume volume;
+        KUMO_TRY(GetVolume(&volume, space));
+        std::shared_ptr<fs::fsa::IFileSystem> volume_fs;
+        KUMO_TRY(fat::OpenVolume(&volume_fs, volume));
+
+        std::scoped_lock lock(g_mutex);
+        fs::SaveDataExtraData extra;
+        KUMO_TRY(ReadExtraDataImpl(&extra, volume_fs.get(), space, attribute));
+
+        char path[SavePathLengthMax];
+        MakeSavePath(path, sizeof(path), space, attribute, name);
+        fs::Path fs_path;
+        KUMO_TRY(MakePath(&fs_path, path));
+        KUMO_TRY(volume_fs->OpenFile(out, fs_path, fs::OpenMode_ReadWrite));
+        *out_owner = std::move(volume_fs);
+        return 0;
+    }
+
     Result DeleteSaveData(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute) {
         KUMO_TRY(attribute.type == fs::SaveDataType::System ? CheckAttribute(attribute) : CheckApplicationAttribute(attribute));
 
@@ -345,18 +390,18 @@ namespace kumo::horizon::hzfs::savedata {
         fs::Path fs_path;
         KUMO_TRY(MakePath(std::addressof(fs_path), path));
 
-        /* A mounted save data holds its lock file open for writing, so a second such open fails. */
-        /* Check before deleting anything: a recursive delete would stop at the lock file, but only after removing other files. */
-        {
+        /* Check for open handles before recursive deletion can remove any files. */
+        for (const char *name : {LockFileName, ThumbnailName, ExtensionContextName}) {
             char lock_path[SavePathLengthMax];
-            MakeSavePath(lock_path, sizeof(lock_path), space_id, attribute, LockFileName);
+            MakeSavePath(lock_path, sizeof(lock_path), space_id, attribute, name);
 
             fs::Path lock_fs_path;
             KUMO_TRY(MakePath(std::addressof(lock_fs_path), lock_path));
 
             std::unique_ptr<fs::fsa::IFile> lock_file;
             const Result rc = volume_fs->OpenFile(&lock_file, lock_fs_path, fs::OpenMode_ReadWrite);
-            KUMO_UNLESS(R_SUCCEEDED(rc) || rc == fs::ResultPathNotFound(), fs::ResultTargetLocked());
+            if (rc != fs::ResultPathNotFound())
+                KUMO_TRY(rc);
         }
 
         { const Result rc = volume_fs->DeleteDirectoryRecursively(fs_path); KUMO_TRY(rc == fs::ResultPathNotFound() ? fs::ResultTargetNotFound() : rc); }

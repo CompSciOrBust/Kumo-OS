@@ -49,6 +49,15 @@ struct SaveAttributeRequest {
     u8 pad[7];
     SaveDataAttribute attribute;
 };
+struct SaveMetaRequest {
+    static constexpr size_t WireBytes = 0x48;
+    SaveDataSpaceId space;
+    u8 pad[3];
+    u32 type;
+    SaveDataAttribute attribute;
+};
+static_assert(sizeof(SaveMetaRequest) == SaveMetaRequest::WireBytes);
+
 struct SaveFilterRequest {
     static constexpr size_t WireBytes = 0x50;
     SaveDataSpaceId space;
@@ -343,6 +352,16 @@ class Proxy final : public ServiceObject {
                                 KUMO_TRY(self.ResolveApplication(attribute));
                             return ReadExtra(args.Out(0), in.space, attribute);
                         }>(69, Mapped),
+            MakeCommand<Proxy, SaveMetaRequest, NoData, 0, 0,
+                        [](Proxy &self, const SaveMetaRequest &in, NoData &, auto &args) -> Result {
+                            auto attribute = in.attribute;
+                            if (attribute.type != SaveDataType::System)
+                                KUMO_TRY(self.ResolveApplication(attribute));
+                            Fs owner;
+                            std::unique_ptr<fsa::IFile> file;
+                            KUMO_TRY(savedata::OpenSaveDataMetaFile(&file, &owner, in.space, attribute, in.type));
+                            return ReturnFile(args.reply, std::move(owner), std::move(file));
+                        }>(80),
             MakeCommand<Proxy, u32, NoData, 0, 0,
                         [](Proxy &, u32 id, NoData &, auto &args) -> Result {
                             Fs fs;
@@ -414,6 +433,7 @@ class Proxy final : public ServiceObject {
         case 58:
         case 60:
         case 61:
+        case 80:
         case 110:
         case 200:
         case 400:

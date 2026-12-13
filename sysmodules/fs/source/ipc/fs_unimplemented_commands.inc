@@ -19,7 +19,6 @@ constexpr UnimplementedCommand UnimplementedProxyCommands[] = {
     {66, MAKEHOSVERSION(5, 0, 0), UINT32_MAX}, // WriteSaveDataFileSystemExtraDataWithMask
     {70, MAKEHOSVERSION(8, 0, 0), UINT32_MAX}, // WriteSaveDataFileSystemExtraDataWithMaskBySaveDataAttribute
     {71, MAKEHOSVERSION(10, 0, 0), UINT32_MAX}, // ReadSaveDataFileSystemExtraDataWithMaskBySaveDataAttribute
-    {80, 0, UINT32_MAX}, // OpenSaveDataMetaFile
     {81, MAKEHOSVERSION(4, 0, 0), UINT32_MAX}, // OpenSaveDataTransferManager
     {82, MAKEHOSVERSION(5, 0, 0), UINT32_MAX}, // OpenSaveDataTransferManagerVersion2
     {83, MAKEHOSVERSION(6, 0, 0), UINT32_MAX}, // OpenSaveDataTransferProhibiter

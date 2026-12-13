@@ -2,6 +2,7 @@
 #include "fs_objects.hpp"
 #include "../content/fs_content.hpp"
 #include "../fat/fs_fat_volumes.hpp"
+#include "../nca/fs_nca.hpp"
 #include "../partition/fs_partitions.hpp"
 #include "../registry/fs_program_registry.hpp"
 #include "../savedata/fs_save_data.hpp"
@@ -195,11 +196,16 @@ class Proxy final : public ServiceObject {
     std::atomic<u64> process_id{0};
 
   private:
+    Result GetCurrentProgram(registry::ProgramInfo *out) const {
+        const u64 pid = process_id.load(std::memory_order_relaxed);
+        KUMO_UNLESS(pid != 0 && registry::GetProgramInfo(out, pid), ResultTargetNotFound());
+        return 0;
+    }
+
     Result ResolveApplication(SaveDataAttribute &attribute) const {
         if (attribute.program_id.value == 0) {
             registry::ProgramInfo program{};
-            const u64 pid = process_id.load(std::memory_order_relaxed);
-            KUMO_UNLESS(pid != 0 && registry::GetProgramInfo(&program, pid), ResultTargetNotFound());
+            KUMO_TRY(GetCurrentProgram(&program));
             attribute.program_id = program.program_id;
         }
         return 0;
@@ -220,6 +226,16 @@ class Proxy final : public ServiceObject {
     bool Dispatch(ConcurrentRequest &request, ConcurrentReply &reply) override {
         static constexpr CommandTable commands({
             SetProcess<Proxy>(1),
+            MakeCommand<Proxy, NoData, NoData, 0, 0,
+                        [](Proxy &self, const NoData &, NoData &, auto &args) -> Result {
+                            registry::ProgramInfo program{};
+                            KUMO_TRY(self.GetCurrentProgram(&program));
+                            std::shared_ptr<IStorage> storage;
+                            KUMO_TRY(content::OpenProgramRomStorage(&storage, program.program_id, program.storage_id));
+                            Fs fs;
+                            KUMO_TRY(nca::MountRomFileSystem(&fs, std::move(storage)));
+                            return ReturnFileSystem(args.reply, std::move(fs));
+                        }>(2),
             MakeCommand<Proxy, LegacyContentRequest, NoData, 1, 0,
                         [](Proxy &, const LegacyContentRequest &in, NoData &, auto &args) {
                             return OpenContent(args.reply, args.In(0), in.type, in.program_id);
@@ -371,12 +387,19 @@ class Proxy final : public ServiceObject {
             MakeCommand<Proxy, NoData, NoData, 0, 0,
                         [](Proxy &self, const NoData &, NoData &, auto &args) -> Result {
                             registry::ProgramInfo program{};
-                            const u64 pid = self.process_id.load(std::memory_order_relaxed);
-                            KUMO_UNLESS(pid != 0 && registry::GetProgramInfo(&program, pid), ResultTargetNotFound());
+                            KUMO_TRY(self.GetCurrentProgram(&program));
                             std::shared_ptr<IStorage> storage;
                             KUMO_TRY(content::OpenProgramRomStorage(&storage, program.program_id, program.storage_id));
                             return ReturnObject<kumo::fs::StorageService>(args.reply, std::move(storage));
                         }>(200),
+            MakeCommand<Proxy, u64, NoData, 0, 0,
+                        [](Proxy &, u64 id, NoData &, auto &args) -> Result {
+                            registry::ProgramInfo program{};
+                            KUMO_UNLESS(registry::GetProgramInfoByProgramId(&program, {id}), ResultTargetNotFound());
+                            std::shared_ptr<IStorage> storage;
+                            KUMO_TRY(content::OpenProgramRomStorage(&storage, program.program_id, program.storage_id));
+                            return ReturnObject<kumo::fs::StorageService>(args.reply, std::move(storage));
+                        }>(201),
             MakeCommand<Proxy, NoData, NoData, 0, 0,
                         [](Proxy &, const NoData &, NoData &, auto &args) {
                             return ReturnObject<DeviceOperator>(args.reply);
@@ -404,6 +427,7 @@ class Proxy final : public ServiceObject {
                 return false;
             break;
         case 57:
+        case 201:
             if (hosversionBefore(3, 0, 0))
                 return false;
             break;
@@ -421,6 +445,7 @@ class Proxy final : public ServiceObject {
                 return false;
             break;
         case 1:
+        case 2:
         case 11:
         case 12:
         case 13:

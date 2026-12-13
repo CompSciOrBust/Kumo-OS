@@ -64,4 +64,15 @@ namespace kumo::horizon::hzfs::registry {
         return true;
     }
 
+    bool GetProgramInfoByProgramId(ProgramInfo *out, ncm::ProgramId program_id) {
+        std::scoped_lock lock(g_mutex);
+        for (const auto &entry : g_entries) {
+            if (entry.in_use && entry.info.program_id.value == program_id.value) {
+                *out = entry.info;
+                return true;
+            }
+        }
+        return false;
+    }
+
 }

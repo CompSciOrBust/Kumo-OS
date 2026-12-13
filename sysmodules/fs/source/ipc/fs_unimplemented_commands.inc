@@ -1,7 +1,6 @@
 // Recognized command IDs for operations the existing FS leaves unimplemented.
 constexpr UnimplementedCommand UnimplementedProxyCommands[] = {
     {0, 0, MAKEHOSVERSION(1, 0, 0)}, // OpenFileSystem
-    {2, 0, UINT32_MAX}, // OpenDataFileSystemByCurrentProcess
     {7, MAKEHOSVERSION(2, 0, 0), UINT32_MAX}, // OpenFileSystemWithPatch
     {9, MAKEHOSVERSION(3, 0, 0), UINT32_MAX}, // OpenDataFileSystemByProgramId
     {17, 0, UINT32_MAX}, // OpenHostFileSystem
@@ -31,7 +30,6 @@ constexpr UnimplementedCommand UnimplementedProxyCommands[] = {
     {102, MAKEHOSVERSION(12, 0, 0), UINT32_MAX}, // FormatBaseFileSystem
     {120, MAKEHOSVERSION(6, 0, 0), MAKEHOSVERSION(9, 2, 0)}, // OpenCloudBackupWorkStorageFileSystem
     {130, MAKEHOSVERSION(7, 0, 0), UINT32_MAX}, // OpenCustomStorageFileSystem
-    {201, MAKEHOSVERSION(3, 0, 0), UINT32_MAX}, // OpenDataStorageByProgramId
     {202, 0, UINT32_MAX}, // OpenDataStorageByDataId
     {203, 0, UINT32_MAX}, // OpenPatchDataStorageByCurrentProcess
     {204, MAKEHOSVERSION(7, 0, 0), UINT32_MAX}, // OpenDataFileSystemWithProgramIndex

@@ -19,5 +19,6 @@ namespace kumo::horizon::hzfs::registry {
 
     /* Returns false if the process was never registered. */
     bool GetProgramInfo(ProgramInfo *out, u64 process_id);
+    bool GetProgramInfoByProgramId(ProgramInfo *out, ncm::ProgramId program_id);
 
 }

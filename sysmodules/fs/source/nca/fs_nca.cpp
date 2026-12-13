@@ -252,12 +252,16 @@ Result OpenRomStorage(std::shared_ptr<IStorage> *out, std::shared_ptr<Reader> re
     return 0;
 }
 
+Result MountRomFileSystem(std::shared_ptr<IFileSystem> *out, std::shared_ptr<IStorage> storage) {
+    return Mount<archive::RomFileSystem>(out, std::move(storage));
+}
+
 Result OpenSectionFileSystem(std::shared_ptr<IFileSystem> *out, std::shared_ptr<Reader> reader, s32 index) {
     std::shared_ptr<OwnedSection> owner;
     KUMO_TRY(OpenOwnedSection(&owner, std::move(reader), index));
     auto storage = std::shared_ptr<IStorage>(owner, &owner->section);
     if (owner->section.Type() == archive::PlaintextNca::FileSystemType::RomFs) {
-        return Mount<archive::RomFileSystem>(out, std::move(storage));
+        return MountRomFileSystem(out, std::move(storage));
     }
     return Mount<archive::PartitionFileSystem>(out, std::move(storage));
 }

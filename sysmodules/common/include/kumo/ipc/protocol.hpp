@@ -178,20 +178,26 @@ inline bool DecodeCmif(void *message, size_t capacity, CmifInput &out, bool doma
     return true;
 }
 
+inline constexpr size_t MaxReplyDataSize = 0xc0;
+
 inline bool EncodeReply(void *message, Result result, u32 token, const void *data,
                         size_t size, Handle copy, Handle move = INVALID_HANDLE,
                         Handle second_copy = INVALID_HANDLE, MappedBuffer pointer = {},
                         bool domain = false, u32 object_id = 0) {
-    if (size > 128) return false;
-    // Clear alignment and trailing padding so a previous request cannot leak.
-    // Payload must be separate from the TLS message buffer.
-    std::memset(message, 0, 0x100);
+    if (size > MaxReplyDataSize) return false;
     HipcMetadata meta{};
     meta.num_data_words = static_cast<u32>((16 + (domain ? sizeof(CmifDomainOutHeader) : 0) + sizeof(CmifOutHeader) + size + (object_id ? 4 : 0) + 3) / 4);
     meta.num_copy_handles = (copy != INVALID_HANDLE) + (second_copy != INVALID_HANDLE);
     if (second_copy != INVALID_HANDLE && copy == INVALID_HANDLE) return false;
     meta.num_send_statics = pointer.address != nullptr || pointer.size != 0;
     meta.num_move_handles = move != INVALID_HANDLE;
+    const size_t handles = meta.num_copy_handles + meta.num_move_handles;
+    const size_t envelope = sizeof(HipcHeader) + (handles ? sizeof(HipcSpecialHeader) + handles * sizeof(Handle) : 0) +
+                            meta.num_send_statics * sizeof(HipcStaticDescriptor);
+    if (envelope + meta.num_data_words * sizeof(u32) > 0x100) return false;
+    // Clear alignment and trailing padding so a previous request cannot leak.
+    // Payload must be separate from the TLS message buffer.
+    std::memset(message, 0, 0x100);
     auto output = hipcMakeRequest(message, meta);
     if (meta.num_copy_handles) *output.copy_handles = copy;
     if (second_copy != INVALID_HANDLE) output.copy_handles[1] = second_copy;

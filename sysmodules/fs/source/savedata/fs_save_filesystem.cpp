@@ -16,7 +16,7 @@ Result Join(Path &out, const Path &dir, const char *name) {
 Result CopyFile(IFileSystem &fs, const Path &target, const Path &source, s64 extent, std::span<std::byte> buffer) {
     std::unique_ptr<IFile> src, dst;
     KUMO_TRY(fs.OpenFile(&src, source, OpenMode_Read));
-    KUMO_TRY(fs.CreateFile(target, extent, 0));
+    KUMO_TRY(fs.CreateFile(target, extent, extent > UINT32_MAX ? FsCreateOption_BigFile : 0));
     KUMO_TRY(fs.OpenFile(&dst, target, OpenMode_Write));
     for (s64 offset = 0; offset < extent;) {
         const size_t size = std::min<u64>(extent - offset, buffer.size());
@@ -236,6 +236,11 @@ class JournalFileSystem final : public SubDirectoryFileSystem {
     Result DoRenameDirectory(const Path &from, const Path &to) override {
         std::scoped_lock lock(mutex_);
         return read_only_ ? ReadOnly : SubDirectoryFileSystem::DoRenameDirectory(from, to);
+    }
+
+    Result DoSetConcatenationFileAttribute(const Path &path) override {
+        std::scoped_lock lock(mutex_);
+        return read_only_ ? ReadOnly : SubDirectoryFileSystem::DoSetConcatenationFileAttribute(path);
     }
 
     Result DoOpenFile(std::unique_ptr<IFile> *out, const Path &path, OpenMode mode) override {

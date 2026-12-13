@@ -227,6 +227,85 @@ namespace {
             KUMO_SUCCEED();
         }
 
+        void TestConcatenationFile(::FsFileSystem *fs) {
+            if (hosversionAtLeast(15, 0, 0)) {
+                ::FsFileSystemAttribute attributes{};
+                const Result rc = ::fsFsGetFileSystemAttribute(fs, &attributes);
+                Check("GetFileSystemAttribute reports FAT path and name limits",
+                      R_SUCCEEDED(rc) && attributes.file_path_length_max_has_value &&
+                      attributes.file_path_length_max == FS_MAX_PATH - 1 &&
+                      attributes.utf16_file_name_length_max_has_value &&
+                      attributes.utf16_file_name_length_max == 255, rc);
+            }
+
+            Result rc = ::fsFsCreateDirectory(fs, Path("/split"));
+            if (R_SUCCEEDED(rc)) rc = WriteWholeFile(fs, "/split/00", "abc", 3);
+            if (R_SUCCEEDED(rc)) rc = WriteWholeFile(fs, "/split/01", "def", 3);
+            if (R_SUCCEEDED(rc)) rc = ::fsFsSetConcatenationFileAttribute(fs, Path("/split"));
+            Check("mark a directory containing numbered parts with libnx", R_SUCCEEDED(rc), rc);
+            if (R_FAILED(rc)) return;
+
+            ::FsDirEntryType type{};
+            rc = ::fsFsGetEntryType(fs, Path("/split"), &type);
+            Check("concatenation directory appears as a file", R_SUCCEEDED(rc) && type == FsDirEntryType_File, rc);
+            rc = ::fsFsGetEntryType(fs, Path("/split/00"), &type);
+            Check("numbered parts are hidden below the logical file", kumo::IsResult(rc, MAKERESULT(2, 1)), rc);
+            s64 entry_count;
+            bool found;
+            rc = FindInDirectory(&entry_count, &found, fs, "/", "split", FsDirEntryType_File);
+            Check("directory listing returns a logical file", R_SUCCEEDED(rc) && found, rc);
+
+            ::FsFile file{};
+            rc = ::fsFsOpenFile(fs, Path("/split"), FsOpenMode_Read | FsOpenMode_Write | FsOpenMode_Append, &file);
+            Check("open concatenation file", R_SUCCEEDED(rc), rc);
+            if (R_FAILED(rc)) return;
+
+            rc = ::fsFsDeleteFile(fs, Path("/split"));
+            Check("open concatenation file cannot be deleted", kumo::IsResult(rc, MAKERESULT(2, 7)), rc);
+            rc = ::fsFileWrite(&file, 2, "XY", 2, FsWriteOption_Flush);
+            Check("write across a concatenation part boundary", R_SUCCEEDED(rc), rc);
+            char bytes[8]{};
+            u64 read = 0;
+            rc = ::fsFileRead(&file, 0, bytes, sizeof(bytes), FsReadOption_None, &read);
+            Check("read across a concatenation part boundary",
+                  R_SUCCEEDED(rc) && read == 6 && std::memcmp(bytes, "abXYef", 6) == 0, rc);
+            rc = ::fsFileSetSize(&file, 3);
+            if (R_SUCCEEDED(rc)) rc = ::fsFileWrite(&file, 3, "z", 1, FsWriteOption_Flush);
+            s64 size = 0;
+            if (R_SUCCEEDED(rc)) rc = ::fsFileGetSize(&file, &size);
+            Check("truncate and append to a concatenation file", R_SUCCEEDED(rc) && size == 4, rc);
+            ::fsFileClose(&file);
+
+            rc = ::fsFsRenameFile(fs, Path("/split"), Path("/split-renamed"));
+            if (R_SUCCEEDED(rc)) rc = ::fsFsDeleteFile(fs, Path("/split-renamed"));
+            Check("rename and delete a concatenation file", R_SUCCEEDED(rc), rc);
+
+            s64 free_space = 0;
+            rc = ::fsFsGetFreeSpace(fs, Path("/"), &free_space);
+            constexpr s64 boundary = 0xffff0000;
+            const s64 extent = R_SUCCEEDED(rc) && free_space > boundary + 0x100000 ? boundary + 0x10002 : 2;
+            rc = ::fsFsCreateFile(fs, Path("/big"), extent, FsCreateOption_BigFile);
+            Check("create a sized concatenation file with the big-file flag", R_SUCCEEDED(rc), rc);
+            if (R_FAILED(rc)) return;
+            rc = ::fsFsOpenFile(fs, Path("/big"), FsOpenMode_Read | FsOpenMode_Write, &file);
+            if (R_SUCCEEDED(rc)) {
+                rc = ::fsFileGetSize(&file, &size);
+                if (R_SUCCEEDED(rc) && extent > boundary) {
+                    rc = ::fsFileWrite(&file, boundary - 2, "edge", 4, FsWriteOption_Flush);
+                    if (R_SUCCEEDED(rc)) rc = ::fsFileRead(&file, boundary - 2, bytes, 4, FsReadOption_None, &read);
+                    Check("read and write across the FAT32 split boundary",
+                          R_SUCCEEDED(rc) && read == 4 && std::memcmp(bytes, "edge", 4) == 0, rc);
+                }
+                if (R_SUCCEEDED(rc)) rc = ::fsFileWrite(&file, extent - 2, "ok", 2, FsWriteOption_Flush);
+                if (R_SUCCEEDED(rc)) rc = ::fsFileRead(&file, extent - 2, bytes, 2, FsReadOption_None, &read);
+                ::fsFileClose(&file);
+            }
+            Check("big-file mode supports reads and writes at the logical end",
+                  R_SUCCEEDED(rc) && size == extent && read == 2 && std::memcmp(bytes, "ok", 2) == 0, rc);
+            rc = ::fsFsDeleteFile(fs, Path("/big"));
+            Check("delete big-file parts", R_SUCCEEDED(rc), rc);
+        }
+
         void TestFileSystem(::FsFileSystem *fs) {
             Result rc;
 
@@ -433,6 +512,7 @@ namespace {
             }
 
             TestFileSystem(std::addressof(sd));
+            TestConcatenationFile(std::addressof(sd));
 
             /* Two sessions on the same volume see each other's changes. */
             ::FsFileSystem sd2;
@@ -487,8 +567,8 @@ namespace {
 
                 rc = ::fsFsQueryEntry(&confined, g_in, 13, g_out, 7, Path("/nested.txt"),
                                       FsFileSystemQueryId_SetConcatenationFileAttribute);
-                Check("QueryEntry decodes its fixed path and two NonSecure descriptors",
-                      kumo::IsResult(rc, MAKERESULT(FsResultModule, 3001)), rc);
+                Check("QueryEntry decodes its buffers and rejects marking an ordinary file",
+                      kumo::IsResult(rc, MAKERESULT(FsResultModule, 1)), rc);
 
                 ::FsFile child;
                 rc = ::fsFsOpenFile(&confined, Path("/nested.txt"), FsOpenMode_Read, &child);

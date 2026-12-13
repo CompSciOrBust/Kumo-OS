@@ -61,7 +61,7 @@ class TypedCommand {
 template<class Service, class Input, class Output, size_t Inputs, size_t Outputs, auto Handler>
 consteval TypedCommand MakeCommand(u32 id, CommandOptions options) {
     static_assert(std::is_trivially_copyable_v<Input> && std::is_trivially_copyable_v<Output>);
-    static_assert(WireSize<Output> <= 128);
+    static_assert(WireSize<Output> <= ConcurrentReply::MaxDataSize);
     static_assert(Inputs <= 15 && Outputs <= 13);
     static_assert(std::is_same_v<Input, NoData> || IsWireType<Input>, "Input must declare an audited wire layout");
     static_assert(std::is_same_v<Output, NoData> || IsWireType<Output>, "Output must declare an audited wire layout");

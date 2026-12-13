@@ -74,6 +74,7 @@ class IFileSystem {
     FS_OPERATION(RenameFile, (const Path &old_path, const Path &new_path), (old_path, new_path))
     FS_OPERATION(RenameDirectory, (const Path &old_path, const Path &new_path), (old_path, new_path))
     FS_OPERATION(GetEntryType, (DirectoryEntryType * out, const Path &path), (out, path))
+    FS_OPERATION(SetConcatenationFileAttribute, (const Path &path), (path))
     FS_OPERATION(GetFreeSpaceSize, (s64 * out, const Path &path), (out, path))
     FS_OPERATION(GetTotalSpaceSize, (s64 * out, const Path &path), (out, path))
     FS_OPERATION(GetFileTimeStampRaw, (FileTimeStampRaw * out, const Path &path), (out, path))
@@ -81,7 +82,10 @@ class IFileSystem {
     FS_OPERATION(Flush, (), ())
 #pragma GCC diagnostic pop
 #undef FS_OPERATION
+    Result GetFileSystemAttribute(::FsFileSystemAttribute *out) { return DoGetFileSystemAttribute(out); }
+
   protected:
+    virtual Result DoGetFileSystemAttribute(::FsFileSystemAttribute *out);
     virtual Result DoCreateFile(const Path &, s64, int) { return ResultUnsupportedOperation(); }
     virtual Result DoOpenFile(std::unique_ptr<IFile> *, const Path &, OpenMode) = 0;
     virtual Result DoOpenDirectory(std::unique_ptr<IDirectory> *, const Path &, OpenDirectoryMode) = 0;
@@ -109,6 +113,8 @@ class SubDirectoryFileSystem : public IFileSystem {
     Result DoGetEntryType(DirectoryEntryType *, const Path &) override;
     Result DoOpenFile(std::unique_ptr<IFile> *, const Path &, OpenMode) override;
     Result DoOpenDirectory(std::unique_ptr<IDirectory> *, const Path &, OpenDirectoryMode) override;
+    Result DoSetConcatenationFileAttribute(const Path &) override;
+    Result DoGetFileSystemAttribute(::FsFileSystemAttribute *) override;
     Result DoGetFreeSpaceSize(s64 *, const Path &) override;
     Result DoGetTotalSpaceSize(s64 *, const Path &) override;
     Result DoGetFileTimeStampRaw(FileTimeStampRaw *, const Path &) override;

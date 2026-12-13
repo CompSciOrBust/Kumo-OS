@@ -23,7 +23,8 @@ struct ConcurrentRequest {
 };
 
 struct ConcurrentReply {
-    alignas(8) unsigned char data[128]{};
+    static constexpr size_t MaxDataSize = MaxReplyDataSize;
+    alignas(8) unsigned char data[MaxDataSize]{};
     size_t size = 0;
     ::Result result = 0;
     Handle copy_handle = INVALID_HANDLE;
@@ -32,7 +33,7 @@ struct ConcurrentReply {
     ObjectRef object;
     Handle move_handle = INVALID_HANDLE;
     template<class T> void Write(const T &value) {
-        static_assert(std::is_trivially_copyable_v<T> && sizeof(T) <= 128);
+        static_assert(std::is_trivially_copyable_v<T> && sizeof(T) <= MaxDataSize);
         std::memcpy(data, &value, sizeof(value));
         size = sizeof(value);
     }

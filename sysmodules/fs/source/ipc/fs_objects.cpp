@@ -129,6 +129,13 @@ class Directory final : public ServiceObject {
     }
 };
 
+struct FileSystemAttributeReply {
+    static constexpr size_t WireBytes = 0xc0;
+    u8 bytes[WireBytes];
+};
+static_assert(sizeof(::FsFileSystemAttribute) == FileSystemAttributeReply::WireBytes);
+static_assert(offsetof(::FsFileSystemAttribute, directory_name_length_max) == 0x28);
+
 struct CreateFile {
     static constexpr size_t WireBytes = 16;
     s32 options;
@@ -183,7 +190,7 @@ class FileSystem final : public ServiceObject {
     explicit FileSystem(std::shared_ptr<IFileSystem> fs) : fs_(std::move(fs)) {}
     bool Dispatch(ConcurrentRequest &request, ConcurrentReply &reply) override {
         const u32 id = request.input.header.command_id;
-        if (id > 15 || ((id == 13 || id == 14) && hosversionBefore(3, 0, 0)) || (id == 15 && hosversionBefore(4, 0, 0)))
+        if (id > 16 || (id == 16 && hosversionBefore(15, 0, 0)) || ((id == 13 || id == 14) && hosversionBefore(3, 0, 0)) || (id == 15 && hosversionBefore(4, 0, 0)))
             return false;
         std::scoped_lock lock(mutex_);
         static constexpr CommandTable commands({
@@ -217,12 +224,21 @@ class FileSystem final : public ServiceObject {
             PathCommand<&IFileSystem::CleanDirectoryRecursively>(13),
             QueryPath<FileTimeStampRaw, &IFileSystem::GetFileTimeStampRaw>(14),
             MakeCommand<FileSystem, s32, NoData, 2, 1,
-                        [](FileSystem &, s32, NoData &, auto &args) -> Result {
+                        [](FileSystem &self, s32 query, NoData &, auto &args) -> Result {
                             Path path;
                             KUMO_TRY(DecodePath(args.In(0), path));
+                            if (query == FsFileSystemQueryId_SetConcatenationFileAttribute)
+                                return self.fs_->SetConcatenationFileAttribute(path);
                             return ResultNotImplemented();
                         }>(15,
                            {.buffers = BufferMode::FixedPointerAndNonSecureMapped, .input_pointer_size = PathBytes}),
+            MakeCommand<FileSystem, NoData, FileSystemAttributeReply, 0, 0,
+                        [](FileSystem &self, const NoData &, FileSystemAttributeReply &out, auto &) -> Result {
+                            ::FsFileSystemAttribute attributes{};
+                            KUMO_TRY(self.fs_->GetFileSystemAttribute(&attributes));
+                            std::memcpy(out.bytes, &attributes, sizeof(attributes));
+                            return 0;
+                        }>(16),
         });
         return commands.Dispatch(this, request, reply);
     }

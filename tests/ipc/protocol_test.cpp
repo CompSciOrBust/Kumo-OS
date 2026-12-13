@@ -91,10 +91,15 @@ int main() {
     *sizes = 0;
 
     // The serializer must reject oversized payloads before touching TLS.
-    unsigned char payload[129]{};
+    unsigned char payload[MaxReplyDataSize + 1]{};
     assert(!EncodeReply(bytes, 0, 7, payload, sizeof(payload), INVALID_HANDLE));
-    assert(EncodeReply(bytes, 0, 7, payload, 128, INVALID_HANDLE));
+    assert(EncodeReply(bytes, 0, 7, payload, MaxReplyDataSize, INVALID_HANDLE));
     assert(InspectEnvelope(bytes, sizeof(bytes), e));
+    assert(EncodeReply(bytes, 0, 7, payload, MaxReplyDataSize, INVALID_HANDLE, INVALID_HANDLE,
+                       INVALID_HANDLE, {}, true));
+    assert(InspectEnvelope(bytes, sizeof(bytes), e));
+    assert(!EncodeReply(bytes, 0, 7, payload, MaxReplyDataSize, 1, 2, 3,
+                        {input_buffer, sizeof(input_buffer)}, true, 1));
 
     // Probe arbitrary headers and every truncation point. This is especially
     // useful under ASan/UBSan: no malformed envelope may read beyond capacity.

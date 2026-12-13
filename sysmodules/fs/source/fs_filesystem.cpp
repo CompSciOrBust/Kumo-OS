@@ -95,6 +95,26 @@ Result SubDirectoryFileSystem::Initialize(const Path &path) {
     return 0;
 }
 
+Result IFileSystem::DoGetFileSystemAttribute(::FsFileSystemAttribute *out) {
+    *out = {};
+    out->directory_path_length_max_has_value = true;
+    out->file_path_length_max_has_value = true;
+    out->directory_path_length_max = EntryNameLengthMax;
+    out->file_path_length_max = EntryNameLengthMax;
+    return 0;
+}
+
+Result SubDirectoryFileSystem::DoGetFileSystemAttribute(::FsFileSystemAttribute *out) {
+    KUMO_TRY(base_->GetFileSystemAttribute(out));
+    const auto *prefix = root_.GetString();
+    if (prefix[1]) {
+        const s32 length = std::strlen(prefix);
+        out->directory_path_length_max = std::max<s32>(0, out->directory_path_length_max - length);
+        out->file_path_length_max = std::max<s32>(0, out->file_path_length_max - length);
+    }
+    return 0;
+}
+
 Result SubDirectoryFileSystem::Resolve(Path &out, const Path &path) const {
     if (path.GetString()[1] == '\0') {
         out = root_;
@@ -125,6 +145,13 @@ FORWARD_PATH(GetFreeSpaceSize, (s64 * out, const Path &path), (out, resolved))
 FORWARD_PATH(GetTotalSpaceSize, (s64 * out, const Path &path), (out, resolved))
 FORWARD_PATH(GetFileTimeStampRaw, (FileTimeStampRaw * out, const Path &path), (out, resolved))
 #undef FORWARD_PATH
+
+Result SubDirectoryFileSystem::DoSetConcatenationFileAttribute(const Path &path) {
+    KUMO_UNLESS(path.GetString()[1], ResultPathNotFound());
+    Path resolved;
+    KUMO_TRY(Resolve(resolved, path));
+    return base_->SetConcatenationFileAttribute(resolved);
+}
 
 #define FORWARD_DELETE(name)                                                                                           \
     Result SubDirectoryFileSystem::Do##name(const Path &path) {                                                        \

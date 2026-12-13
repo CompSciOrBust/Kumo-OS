@@ -36,6 +36,8 @@ namespace kumo::horizon::hzfs::fat {
             virtual Result DoOpenFile(std::unique_ptr<fs::fsa::IFile> *out_file, const fs::Path &path, fs::OpenMode mode) override;
             virtual Result DoOpenDirectory(std::unique_ptr<fs::fsa::IDirectory> *out_dir, const fs::Path &path, fs::OpenDirectoryMode mode) override;
             virtual Result DoCommit() override;
+            Result DoSetConcatenationFileAttribute(const fs::Path &path) override;
+            Result DoGetFileSystemAttribute(::FsFileSystemAttribute *out) override;
             virtual Result DoGetFreeSpaceSize(s64 *out, const fs::Path &path) override;
             virtual Result DoGetTotalSpaceSize(s64 *out, const fs::Path &path) override;
             virtual Result DoCleanDirectoryRecursively(const fs::Path &path) override;

@@ -1,5 +1,6 @@
 #include "fs_filesystem.hpp"
 #include "fs_fat_file_system.hpp"
+#include <vector>
 
 extern "C" {
     #include <diskio.h>
@@ -19,6 +20,33 @@ namespace kumo::horizon::hzfs::fat {
             return fat_path[2] == '/' && fat_path[3] == '\0';
         }
 
+        constexpr s64 ConcatenationPartSize = 0xffff0000;
+        constexpr size_t PartPathSize = FatPathSize + 24;
+
+        bool IsConcatenationDirectory(const FILINFO &info) {
+            return (info.fattrib & (AM_DIR | AM_ARC)) == (AM_DIR | AM_ARC);
+        }
+
+        bool IsDirectory(const FILINFO &info) {
+            return (info.fattrib & AM_DIR) != 0 && !IsConcatenationDirectory(info);
+        }
+
+        void MakePartPath(char (&out)[PartPathSize], const char *path, size_t part) {
+            const int count = std::snprintf(out, sizeof(out), "%s/%02zu", path, part);
+            KUMO_ASSERT(count > 0 && static_cast<size_t>(count) < sizeof(out));
+        }
+
+        Result CheckConcatenationUnlocked(const char *path, int drive) {
+            char part[PartPathSize];
+            MakePartPath(part, path, 0);
+            FIL file{};
+            const auto rc = f_open(&file, part, FA_OPEN_EXISTING | FA_WRITE);
+            if (rc == FR_NO_FILE || rc == FR_NO_PATH)
+                return 0;
+            KUMO_TRY(ConvertResult(rc, drive));
+            return ConvertResult(f_close(&file), drive);
+        }
+
         bool HasValidHandle(const FFOBJID &object) {
             return object.fs && object.fs->fs_type && object.id == object.fs->id;
         }
@@ -33,6 +61,14 @@ namespace kumo::horizon::hzfs::fat {
             dst[0] = static_cast<char>('0' + drive);
             dst[1] = ':';
             std::memcpy(dst + 2, src, len + 1);
+            for (char *part = dst + 3; (part = std::strchr(part, '/')) != nullptr; ++part) {
+                *part = '\0';
+                FILINFO info{};
+                const FRESULT result = f_stat(dst, &info);
+                *part = '/';
+                if (result == FR_OK && IsConcatenationDirectory(info))
+                    return fs::ResultPathNotFound();
+            }
             KUMO_SUCCEED();
         }
 
@@ -50,9 +86,11 @@ namespace kumo::horizon::hzfs::fat {
         Result CheckEntryType(const char *fat_path, int drive, bool directory) {
             FILINFO info;
             KUMO_TRY(GetEntryInfo(std::addressof(info), fat_path, drive));
-            KUMO_UNLESS(((info.fattrib & AM_DIR) != 0) == directory, fs::ResultPathNotFound());
+            KUMO_UNLESS(IsDirectory(info) == directory, fs::ResultPathNotFound());
             KUMO_SUCCEED();
         }
+
+        Result DeleteConcatenationFile(const char *path, int drive);
 
         /* Delete everything inside a directory, leaving the directory itself. */
         /* Iterative, so the depth of the tree does not cost stack: `path` grows and shrinks in place. */
@@ -99,13 +137,16 @@ namespace kumo::horizon::hzfs::fat {
                 }
                 std::memcpy(path + length + separator, info.fname, name_len + 1);
 
-                if ((info.fattrib & AM_DIR) != 0) {
+                if (IsDirectory(info)) {
                     /* Descend: the next pass works on this subdirectory. */
                     continue;
                 }
 
-                /* Delete the file and restore the directory's path. */
-                KUMO_TRY(ConvertResult(f_unlink(path), drive));
+                /* Delete the logical file and restore the directory's path. */
+                if (IsConcatenationDirectory(info))
+                    KUMO_TRY(DeleteConcatenationFile(path, drive));
+                else
+                    KUMO_TRY(ConvertResult(f_unlink(path), drive));
                 path[length] = '\0';
             }
         }
@@ -250,6 +291,227 @@ namespace kumo::horizon::hzfs::fat {
                 }
         };
 
+        Result ReadParts(std::vector<s64> &parts, s64 &total, const char *path, int drive, FatFile *first = nullptr) {
+            total = 0;
+            try {
+                for (size_t index = 0;; ++index) {
+                    char part[PartPathSize];
+                    MakePartPath(part, path, index);
+                    FILINFO info{};
+                    const FRESULT rc = f_stat(part, &info);
+                    if (rc == FR_NO_FILE || rc == FR_NO_PATH)
+                        return 0;
+                    KUMO_TRY(ConvertResult(rc, drive));
+                    KUMO_UNLESS(!(info.fattrib & AM_DIR) && info.fsize <= static_cast<u64>(INT64_MAX),
+                                fs::ResultUnexpected());
+                    s64 size = info.fsize;
+                    if (index == 0 && first)
+                        KUMO_TRY(first->GetSize(&size));
+                    KUMO_UNLESS(size <= INT64_MAX - total, fs::ResultInvalidSize());
+                    total += size;
+                    parts.push_back(size);
+                }
+            } catch (const std::bad_alloc &) {
+                return fs::ResultAllocationMemoryFailed();
+            }
+        }
+
+        Result CheckPartLayout(const char *path, int drive, size_t *out_count = nullptr) {
+            std::vector<s64> parts;
+            s64 total;
+            KUMO_TRY(ReadParts(parts, total, path, drive));
+            DIR dir{};
+            KUMO_TRY(ConvertResult(f_opendir(&dir, path), drive));
+            const kumo::ScopeExit close([&] { f_closedir(&dir); });
+            size_t count = 0;
+            for (;;) {
+                FILINFO info{};
+                KUMO_TRY(ConvertResult(f_readdir(&dir, &info), drive));
+                if (!info.fname[0])
+                    break;
+                ++count;
+            }
+            KUMO_UNLESS(count == parts.size(), fs::ResultInvalidArgument());
+            if (out_count)
+                *out_count = count;
+            return 0;
+        }
+
+        Result DeleteConcatenationFile(const char *path, int drive) {
+            KUMO_TRY(CheckConcatenationUnlocked(path, drive));
+            size_t count;
+            KUMO_TRY(CheckPartLayout(path, drive, &count));
+            while (count != 0) {
+                char part[PartPathSize];
+                MakePartPath(part, path, --count);
+                KUMO_TRY(ConvertResult(f_unlink(part), drive));
+            }
+            return ConvertResult(f_unlink(path), drive);
+        }
+
+        Result CreateEmptyPart(const char *path, size_t index, int drive) {
+            char part[PartPathSize];
+            MakePartPath(part, path, index);
+            FIL file{};
+            const auto rc = f_open(&file, part, FA_CREATE_NEW | FA_WRITE);
+            KUMO_UNLESS(rc != FR_DENIED, fs::ResultNotEnoughFreeSpace());
+            KUMO_TRY(ConvertResult(rc, drive));
+            return ConvertResult(f_close(&file), drive);
+        }
+
+        class ConcatenationFile final : public fs::fsa::IFile {
+            int drive_;
+            fs::OpenMode mode_;
+            char path_[FatPathSize]{};
+            FatFile first_;
+
+            Result AccessPart(size_t index, auto &&operation) {
+                if (index == 0)
+                    return operation(first_);
+                char path[PartPathSize];
+                MakePartPath(path, path_, index);
+                FatFile file(drive_, mode_);
+                KUMO_TRY(file.Open(path));
+                return operation(file);
+            }
+
+            Result Resize(s64 size, const std::vector<s64> &parts, s64 total) {
+                KUMO_UNLESS(!parts.empty(), fs::ResultUnexpected());
+                if (size == total)
+                    return 0;
+                if (size < total) {
+                    /* Remove trailing parts before shortening the part that contains the new EOF. */
+                    for (size_t index = parts.size(); index-- > 0;) {
+                        total -= parts[index];
+                        if (size > total || index == 0)
+                            return AccessPart(index, [&](auto &file) { return file.SetSize(size - total); });
+                        char path[PartPathSize];
+                        MakePartPath(path, path_, index);
+                        KUMO_TRY(ConvertResult(f_unlink(path), drive_));
+                    }
+                }
+
+                const size_t last = parts.size() - 1;
+                const s64 extend_last = std::min(size - total, std::max<s64>(0, ConcatenationPartSize - parts.back()));
+                if (extend_last) {
+                    KUMO_TRY(AccessPart(last, [&](auto &file) { return file.SetSize(parts.back() + extend_last); }));
+                    total += extend_last;
+                }
+                for (size_t index = last + 1; total < size; ++index) {
+                    const s64 extend = std::min(ConcatenationPartSize, size - total);
+                    KUMO_TRY(CreateEmptyPart(path_, index, drive_));
+                    KUMO_TRY(AccessPart(index, [&](auto &file) { return file.SetSize(extend); }));
+                    total += extend;
+                }
+                return 0;
+            }
+
+            Result Transfer(s64 offset, size_t size, const std::vector<s64> &parts, auto &&operation) {
+                for (size_t index = 0; index < parts.size() && size != 0; ++index) {
+                    if (offset >= parts[index]) {
+                        offset -= parts[index];
+                        continue;
+                    }
+                    const size_t count = std::min<u64>(size, parts[index] - offset);
+                    KUMO_TRY(AccessPart(index, [&](auto &file) { return operation(file, offset, count); }));
+                    size -= count;
+                    offset = 0;
+                }
+                KUMO_UNLESS(size == 0, fs::ResultUnexpected());
+                return 0;
+            }
+
+          public:
+            ConcatenationFile(int drive, fs::OpenMode mode) : drive_(drive), mode_(mode), first_(drive, mode) {}
+
+            Result Open(const char *path) {
+                strlcpy(path_, path, sizeof(path_));
+                char part[PartPathSize];
+                MakePartPath(part, path_, 0);
+                return first_.Open(part);
+            }
+
+          private:
+            Result DoGetSize(s64 *out) override {
+                std::scoped_lock lock(g_fat_access);
+                std::vector<s64> parts;
+                return ReadParts(parts, *out, path_, drive_, &first_);
+            }
+
+            Result DoSetSize(s64 size) override {
+                std::scoped_lock lock(g_fat_access);
+                KUMO_TRY(DrySetSize(size, mode_));
+                std::vector<s64> parts;
+                s64 total;
+                KUMO_TRY(ReadParts(parts, total, path_, drive_, &first_));
+                return Resize(size, parts, total);
+            }
+
+            Result DoRead(size_t *out, s64 offset, void *buffer, size_t size, const fs::ReadOption &option) override {
+                std::scoped_lock lock(g_fat_access);
+                KUMO_UNLESS(mode_ & fs::OpenMode_Read, fs::ResultReadNotPermitted());
+                std::vector<s64> parts;
+                s64 total;
+                KUMO_TRY(ReadParts(parts, total, path_, drive_, &first_));
+                KUMO_UNLESS(offset <= total, fs::ResultOutOfRange());
+                *out = 0;
+                return Transfer(offset, std::min<u64>(size, total - offset), parts,
+                                [&](auto &file, s64 local, size_t count) -> Result {
+                    size_t read;
+                    KUMO_TRY(file.Read(&read, local, static_cast<u8 *>(buffer) + *out, count, option));
+                    KUMO_UNLESS(read == count, fs::ResultUnexpected());
+                    *out += read;
+                    return 0;
+                });
+            }
+
+            Result DoWrite(s64 offset, const void *buffer, size_t size, const fs::WriteOption &option) override {
+                std::scoped_lock lock(g_fat_access);
+                KUMO_TRY(DrySetSize(0, mode_));
+                std::vector<s64> parts;
+                s64 total;
+                KUMO_TRY(ReadParts(parts, total, path_, drive_, &first_));
+                const auto end = static_cast<u64>(offset) + size;
+                KUMO_UNLESS(end <= INT64_MAX, fs::ResultInvalidSize());
+                if (end > static_cast<u64>(total)) {
+                    KUMO_UNLESS(mode_ & fs::OpenMode_AllowAppend, fs::ResultFileExtensionWithoutOpenModeAllowAppend());
+                    KUMO_TRY(Resize(end, parts, total));
+                    parts.clear();
+                    KUMO_TRY(ReadParts(parts, total, path_, drive_, &first_));
+                }
+                size_t written = 0;
+                return Transfer(offset, size, parts, [&](auto &file, s64 local, size_t count) -> Result {
+                    KUMO_TRY(file.Write(local, static_cast<const u8 *>(buffer) + written, count, option));
+                    written += count;
+                    return 0;
+                });
+            }
+
+            Result DoFlush() override {
+                std::scoped_lock lock(g_fat_access);
+                return first_.Flush();
+            }
+        };
+
+        Result MarkConcatenationFile(const char *path, int drive) {
+            FILINFO info{};
+            KUMO_TRY(GetEntryInfo(&info, path, drive));
+            KUMO_UNLESS((info.fattrib & AM_DIR) && !IsRootPath(path), fs::ResultPathNotFound());
+            KUMO_TRY(CheckPartLayout(path, drive));
+            char first[PartPathSize];
+            MakePartPath(first, path, 0);
+            const FRESULT result = f_stat(first, &info);
+            const bool empty = result == FR_NO_FILE || result == FR_NO_PATH;
+            if (empty)
+                KUMO_TRY(CreateEmptyPart(path, 0, drive));
+            else
+                KUMO_TRY(ConvertResult(result, drive));
+            const auto mark = ConvertResult(f_chmod(path, AM_ARC, AM_ARC), drive);
+            if (R_FAILED(mark) && empty)
+                (void)f_unlink(first);
+            return mark;
+        }
+
         class FatDirectory : public fs::fsa::IDirectory {
             KUMO_NON_COPYABLE(FatDirectory);
             KUMO_NON_MOVEABLE(FatDirectory);
@@ -278,7 +540,7 @@ namespace kumo::horizon::hzfs::fat {
                 }
             private:
                 bool IsWanted(const FILINFO &info) const {
-                    return (info.fattrib & AM_DIR) != 0 ? (m_mode & fs::OpenDirectoryMode_Directory) != 0
+                    return IsDirectory(info) ? (m_mode & fs::OpenDirectoryMode_Directory) != 0
                                                         : (m_mode & fs::OpenDirectoryMode_File)      != 0;
                 }
 
@@ -295,14 +557,23 @@ namespace kumo::horizon::hzfs::fat {
                             continue;
                         }
 
-                        const bool is_directory = (info.fattrib & AM_DIR) != 0;
+                        const bool is_directory = IsDirectory(info);
 
                         fs::DirectoryEntry &entry = out_entries[count++];
                         std::memset(std::addressof(entry), 0, sizeof(entry));
                         strlcpy(entry.name, info.fname, sizeof(entry.name));
                         entry.type = is_directory ? fs::DirectoryEntryType_Directory : fs::DirectoryEntryType_File;
                         if (!is_directory && (m_mode & fs::OpenDirectoryMode_NotRequireFileSize) == 0) {
-                            entry.file_size = static_cast<s64>(info.fsize);
+                            if (IsConcatenationDirectory(info)) {
+                                char path[FatPathSize];
+                                const int size = std::snprintf(path, sizeof(path), "%s%s%s", m_path,
+                                                               IsRootPath(m_path) ? "" : "/", info.fname);
+                                KUMO_UNLESS(size >= 0 && static_cast<size_t>(size) < sizeof(path), fs::ResultTooLongPath());
+                                std::vector<s64> parts;
+                                KUMO_TRY(ReadParts(parts, entry.file_size, path, m_drive));
+                            } else {
+                                entry.file_size = info.fsize;
+                            }
                         }
                     }
 
@@ -372,10 +643,23 @@ namespace kumo::horizon::hzfs::fat {
     Result FatFileSystem::DoCreateFile(const fs::Path &path, s64 size, int flags) {
         std::scoped_lock lock(g_fat_access);
         KUMO_UNLESS(m_mounted, fs::ResultPartitionNotFound());
-        (void)flags;
 
         char fat_path[FatPathSize];
         KUMO_TRY(MakeFatPath(fat_path, m_drive, path));
+
+        if (flags & FsCreateOption_BigFile) {
+            KUMO_TRY(DoCreateDirectory(path));
+            Result result = MarkConcatenationFile(fat_path, m_drive);
+            if (R_SUCCEEDED(result)) {
+                auto file = std::unique_ptr<ConcatenationFile>(new (std::nothrow) ConcatenationFile(m_drive, fs::OpenMode_Write));
+                result = file ? file->Open(fat_path) : fs::ResultAllocationMemoryFailed();
+                if (R_SUCCEEDED(result))
+                    result = file->SetSize(size);
+            }
+            if (R_FAILED(result))
+                (void)DeleteConcatenationFile(fat_path, m_drive);
+            return result;
+        }
 
         /* Create the file. FatFs refuses with FR_DENIED when the directory or volume is full. */
         FIL file;
@@ -409,9 +693,12 @@ namespace kumo::horizon::hzfs::fat {
         KUMO_UNLESS(m_mounted, fs::ResultPartitionNotFound());
         char fat_path[FatPathSize];
         KUMO_TRY(MakeFatPath(fat_path, m_drive, path));
-        KUMO_TRY(CheckEntryType(fat_path, m_drive, false));
-
-        KUMO_RETURN(ConvertResult(f_unlink(fat_path), m_drive));
+        FILINFO info{};
+        KUMO_TRY(GetEntryInfo(&info, fat_path, m_drive));
+        KUMO_UNLESS(!IsDirectory(info), fs::ResultPathNotFound());
+        if (IsConcatenationDirectory(info))
+            return DeleteConcatenationFile(fat_path, m_drive);
+        return ConvertResult(f_unlink(fat_path), m_drive);
     }
 
     Result FatFileSystem::DoCreateDirectory(const fs::Path &path) {
@@ -469,7 +756,11 @@ namespace kumo::horizon::hzfs::fat {
         KUMO_TRY(MakeFatPath(new_fat_path, m_drive, new_path));
         KUMO_UNLESS(!IsRootPath(old_fat_path), fs::ResultPathNotFound());
         KUMO_UNLESS(!IsRootPath(new_fat_path), fs::ResultPathAlreadyExists());
-        KUMO_TRY(CheckEntryType(old_fat_path, m_drive, directory));
+        FILINFO info{};
+        KUMO_TRY(GetEntryInfo(&info, old_fat_path, m_drive));
+        KUMO_UNLESS(IsDirectory(info) == directory, fs::ResultPathNotFound());
+        if (IsConcatenationDirectory(info))
+            KUMO_TRY(CheckConcatenationUnlocked(old_fat_path, m_drive));
 
         KUMO_RETURN(ConvertResult(f_rename(old_fat_path, new_fat_path), m_drive));
     }
@@ -495,7 +786,7 @@ namespace kumo::horizon::hzfs::fat {
         FILINFO info;
         KUMO_TRY(GetEntryInfo(std::addressof(info), fat_path, m_drive));
 
-        *out = (info.fattrib & AM_DIR) != 0 ? fs::DirectoryEntryType_Directory : fs::DirectoryEntryType_File;
+        *out = IsDirectory(info) ? fs::DirectoryEntryType_Directory : fs::DirectoryEntryType_File;
         KUMO_SUCCEED();
     }
 
@@ -504,6 +795,17 @@ namespace kumo::horizon::hzfs::fat {
         KUMO_UNLESS(m_mounted, fs::ResultPartitionNotFound());
         char fat_path[FatPathSize];
         KUMO_TRY(MakeFatPath(fat_path, m_drive, path));
+
+        FILINFO info{};
+        KUMO_TRY(GetEntryInfo(&info, fat_path, m_drive));
+        if (IsConcatenationDirectory(info)) {
+            KUMO_TRY(CheckPartLayout(fat_path, m_drive));
+            auto file = std::unique_ptr<ConcatenationFile>(new (std::nothrow) ConcatenationFile(m_drive, mode));
+            KUMO_UNLESS(file, fs::ResultAllocationMemoryFailed());
+            KUMO_TRY(file->Open(fat_path));
+            *out_file = std::move(file);
+            return 0;
+        }
 
         /* FatFs reports a directory opened as a file as "no file", which becomes PathNotFound. */
         std::unique_ptr<FatFile> file(new (std::nothrow) FatFile(m_drive, mode));
@@ -520,6 +822,7 @@ namespace kumo::horizon::hzfs::fat {
         char fat_path[FatPathSize];
         KUMO_TRY(MakeFatPath(fat_path, m_drive, path));
 
+        KUMO_TRY(CheckEntryType(fat_path, m_drive, true));
         std::unique_ptr<FatDirectory> dir(new (std::nothrow) FatDirectory(m_drive, mode));
         KUMO_UNLESS(dir != nullptr, fs::ResultAllocationMemoryFailed());
         KUMO_TRY(dir->Open(fat_path));
@@ -553,6 +856,23 @@ namespace kumo::horizon::hzfs::fat {
         *out_free  = static_cast<s64>(free_clusters) * cluster_size;
         *out_total = static_cast<s64>(fatfs->n_fatent - 2) * cluster_size;
         KUMO_SUCCEED();
+    }
+
+    Result FatFileSystem::DoSetConcatenationFileAttribute(const fs::Path &path) {
+        std::scoped_lock lock(g_fat_access);
+        KUMO_UNLESS(m_mounted, fs::ResultPartitionNotFound());
+        char fat_path[FatPathSize];
+        KUMO_TRY(MakeFatPath(fat_path, m_drive, path));
+        return MarkConcatenationFile(fat_path, m_drive);
+    }
+
+    Result FatFileSystem::DoGetFileSystemAttribute(::FsFileSystemAttribute *out) {
+        KUMO_TRY(IFileSystem::DoGetFileSystemAttribute(out));
+        out->utf16_directory_name_length_max_has_value = true;
+        out->utf16_file_name_length_max_has_value = true;
+        out->utf16_directory_name_length_max = FF_MAX_LFN;
+        out->utf16_file_name_length_max = FF_MAX_LFN;
+        return 0;
     }
 
     Result FatFileSystem::DoGetFreeSpaceSize(s64 *out, const fs::Path &path) {

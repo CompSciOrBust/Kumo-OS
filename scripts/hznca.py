@@ -53,6 +53,7 @@ SDK_ADDON_VERSION = 0x000C0000
 # fssystem::NcaHeader::ContentType
 NCA_TYPE_PROGRAM = 0
 NCA_TYPE_META = 1
+NCA_TYPE_DATA = 4
 NCA_TYPE_NAMES = {0: "Program", 1: "Meta", 2: "Control", 3: "Manual", 4: "Data", 5: "PublicData"}
 
 # fssystem::NcaFsHeader
@@ -64,7 +65,9 @@ ENCRYPTION_TYPE_NONE = 1
 
 # ncm::ContentMetaType, ncm::ContentType
 META_TYPE_SYSTEM_PROGRAM = 0x01
+META_TYPE_SYSTEM_DATA = 0x02
 CONTENT_TYPE_PROGRAM = 1
+CONTENT_TYPE_DATA = 2
 
 # Hash blocks start at 4 KiB and double until a section's hash table fits in this.
 # FS keeps the table of every open section in memory.
@@ -165,8 +168,8 @@ def build_romfs_section(romfs):
 
 
 def build_nca(content_type, program_id, files, romfs=None):
-    """An NCA with a PFS0 in section 0 and an optional RomFS in section 1."""
-    sections = [build_hashed_section(build_partition_fs(files))]
+    """Build a PFS0 section when files are supplied and a RomFS section when requested."""
+    sections = [] if files is None else [build_hashed_section(build_partition_fs(files))]
     if romfs is not None:
         sections.append(build_romfs_section(romfs))
 
@@ -198,17 +201,18 @@ def content_id(nca):
     return sha256(nca)[:16]
 
 
-def build_content_meta(program_id, version, program_nca):
-    """The packaged content metadata (.cnmt) of a system program with one Program content."""
+def build_content_meta(program_id, version, program_nca, meta_type=META_TYPE_SYSTEM_PROGRAM,
+                       content_type=CONTENT_TYPE_PROGRAM):
+    """Packaged content metadata (.cnmt) with one content entry."""
     header = struct.pack("<QIBBHHHBBBBI4x",
-                         program_id, version, META_TYPE_SYSTEM_PROGRAM, 0,
+                         program_id, version, meta_type, 0,
                          0,          # extended header size: system programs have none
                          1,          # content count
                          0,          # content meta count
                          0, 0, 0, 0, 0)
     size = len(program_nca)
     info = sha256(program_nca) + content_id(program_nca)
-    info += struct.pack("<IBBBB", size & 0xFFFFFFFF, size >> 32, 0, CONTENT_TYPE_PROGRAM, 0)
+    info += struct.pack("<IBBBB", size & 0xFFFFFFFF, size >> 32, 0, content_type, 0)
     digest = sha256(header + info)
     return header + info + digest
 
@@ -251,9 +255,21 @@ def cmd_program(args):
     meta_name = f"SystemProgram_{program_id:016x}.cnmt"
     meta_nca = build_nca(NCA_TYPE_META, program_id, [(meta_name, build_content_meta(program_id, args.version, program_nca))])
 
-    os.makedirs(args.out, exist_ok=True)
-    for kind, nca in (("program", program_nca), ("meta", meta_nca)):
-        path = os.path.join(args.out, content_id(nca).hex() + ".nca")
+    write_ncas(args.out, (("program", program_nca), ("meta", meta_nca)))
+
+
+def cmd_data(args):
+    data_id = int(args.id, 0)
+    data = build_nca(NCA_TYPE_DATA, data_id, None, read_romfs_directory(args.romfs))
+    cnmt = build_content_meta(data_id, args.version, data, META_TYPE_SYSTEM_DATA, CONTENT_TYPE_DATA)
+    meta = build_nca(NCA_TYPE_META, data_id, [(f"SystemData_{data_id:016x}.cnmt", cnmt)])
+    write_ncas(args.out, (("data", data), ("meta", meta)))
+
+
+def write_ncas(out, entries):
+    os.makedirs(out, exist_ok=True)
+    for kind, nca in entries:
+        path = os.path.join(out, content_id(nca).hex() + ".nca")
         with open(path, "wb") as f:
             f.write(nca)
         print(f"{kind:8} {path}")
@@ -371,6 +387,13 @@ def main():
     program.add_argument("--romfs", help="directory to package in the Program NCA RomFS")
     program.add_argument("--out", required=True, help="directory to write the NCAs to")
     program.set_defaults(handler=cmd_program)
+
+    data = commands.add_parser("data", help="build the Data and Meta NCAs of a SystemData archive")
+    data.add_argument("--id", required=True, help="SystemData ID")
+    data.add_argument("--version", type=lambda text: int(text, 0), default=0, help="content version (default 0)")
+    data.add_argument("--romfs", required=True, help="directory to package in RomFS")
+    data.add_argument("--out", required=True, help="directory to write the NCAs to")
+    data.set_defaults(handler=cmd_data)
 
     install = commands.add_parser("install", help="copy NCAs into a disk image's content storage")
     install.add_argument("image")

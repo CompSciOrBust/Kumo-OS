@@ -30,7 +30,6 @@ constexpr UnimplementedCommand UnimplementedProxyCommands[] = {
     {102, MAKEHOSVERSION(12, 0, 0), UINT32_MAX}, // FormatBaseFileSystem
     {120, MAKEHOSVERSION(6, 0, 0), MAKEHOSVERSION(9, 2, 0)}, // OpenCloudBackupWorkStorageFileSystem
     {130, MAKEHOSVERSION(7, 0, 0), UINT32_MAX}, // OpenCustomStorageFileSystem
-    {202, 0, UINT32_MAX}, // OpenDataStorageByDataId
     {203, 0, UINT32_MAX}, // OpenPatchDataStorageByCurrentProcess
     {204, MAKEHOSVERSION(7, 0, 0), UINT32_MAX}, // OpenDataFileSystemWithProgramIndex
     {205, MAKEHOSVERSION(7, 0, 0), UINT32_MAX}, // OpenDataStorageWithProgramIndex
@@ -106,7 +105,6 @@ constexpr UnimplementedCommand UnimplementedDeviceCommands[] = {
     {112, 0, UINT32_MAX}, // GetMmcPatrolCount
     {113, 0, UINT32_MAX}, // GetAndClearMmcErrorInfo
     {114, 0, UINT32_MAX}, // GetMmcExtendedCsd
-    {202, 0, UINT32_MAX}, // GetGameCardHandle
     {208, 0, UINT32_MAX}, // GetGameCardIdSet
     {217, 0, UINT32_MAX}, // GetGameCardErrorReportInfo
     {218, 0, UINT32_MAX}, // GetGameCardDeviceId

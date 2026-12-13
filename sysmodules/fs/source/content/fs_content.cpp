@@ -9,6 +9,8 @@ namespace kumo::horizon::hzfs::content {
 
     namespace {
 
+        using ContentType = kumo::fs::PlaintextNca::ContentType;
+
         struct ContentPath { char str[0x301]; };
 
         constexpr const char ContentDirectory[]            = "/Contents";
@@ -119,7 +121,7 @@ namespace kumo::horizon::hzfs::content {
             return actual == type || (type == kumo::fs::PlaintextNca::ContentType::Data && actual == kumo::fs::PlaintextNca::ContentType::PublicData);
         }
 
-        /* Search dir_path of the content storage for the Program NCA of program_id. Sets *out to nullptr if there is none. */
+        /* Match the archive type as well as its header ID. */
         Result OpenContentReader(std::shared_ptr<nca::Reader> *out, std::shared_ptr<fs::fsa::IFileSystem> base_fs,
                                  const char *path, kumo::fs::PlaintextNca::ContentType type, u64 program_id) {
             KUMO_UNLESS(HasSuffix(path, NcaExtension), fs::ResultPathNotFound());
@@ -132,7 +134,7 @@ namespace kumo::horizon::hzfs::content {
             return 0;
         }
 
-        Result FindProgramContent(std::shared_ptr<nca::Reader> *out, const std::shared_ptr<fs::fsa::IFileSystem> &storage_fs, const char *dir_path, ncm::ProgramId program_id, int depth) {
+        Result FindContent(std::shared_ptr<nca::Reader> *out, const std::shared_ptr<fs::fsa::IFileSystem> &storage_fs, const char *dir_path, ContentType type, u64 id, int depth) {
             fs::Path fs_path;
             KUMO_TRY(fs_path.InitializeWithNormalization(dir_path));
 
@@ -159,7 +161,7 @@ namespace kumo::horizon::hzfs::content {
 
                 if (entry->type == fs::DirectoryEntryType_Directory) {
                     if (depth < MaxContentDirectoryDepth) {
-                        KUMO_TRY(FindProgramContent(out, storage_fs, child->str, program_id, depth + 1));
+                        KUMO_TRY(FindContent(out, storage_fs, child->str, type, id, depth + 1));
                         KUMO_SUCCEED_IF(*out != nullptr);
                     }
                     continue;
@@ -174,7 +176,7 @@ namespace kumo::horizon::hzfs::content {
                 if (R_FAILED(nca::OpenReader(std::addressof(reader), storage_fs, child->str))) {
                     continue;
                 }
-                if (reader->archive.Type() == kumo::fs::PlaintextNca::ContentType::Program && reader->archive.ProgramId() == program_id.value) {
+                if (IsContentType(*reader, type) && reader->archive.ProgramId() == id) {
                     *out = std::move(reader);
                     KUMO_SUCCEED();
                 }
@@ -276,6 +278,22 @@ namespace kumo::horizon::hzfs::content {
         KUMO_RETURN(nca::OpenSectionFileSystem(out, std::move(reader), section));
     }
 
+    static Result SearchRegisteredContent(std::shared_ptr<nca::Reader> *out, ContentType type, u64 id,
+                                          ncm::StorageId storage_id) {
+        /* Without ncm there is no database to ask, so look at the content itself. */
+        fs::ContentStorageId content_storage_id;
+        KUMO_TRY(GetContentStorageId(std::addressof(content_storage_id), storage_id));
+
+        std::shared_ptr<fs::fsa::IFileSystem> storage_fs;
+        KUMO_TRY(OpenContentStorage(std::addressof(storage_fs), content_storage_id));
+
+        std::shared_ptr<nca::Reader> reader;
+        { const Result rc = FindContent(std::addressof(reader), storage_fs, RegisteredContentDirectory, type, id, 0); KUMO_TRY(rc == fs::ResultPathNotFound() ? fs::ResultTargetNotFound() : rc); }
+        KUMO_UNLESS(reader != nullptr, fs::ResultTargetNotFound());
+        *out = std::move(reader);
+        return 0;
+    }
+
     static Result OpenProgramReader(std::shared_ptr<nca::Reader> *out, ncm::ProgramId program_id, ncm::StorageId storage_id) {
         if (IsLocationResolverAvailable()) {
             auto path = fs::AllocateShared<ContentPath>();
@@ -288,16 +306,8 @@ namespace kumo::horizon::hzfs::content {
                                      kumo::fs::PlaintextNca::ContentType::Program, program_id.value);
         }
 
-        /* Without ncm there is no database to ask, so look at the content itself. */
-        fs::ContentStorageId content_storage_id;
-        KUMO_TRY(GetContentStorageId(std::addressof(content_storage_id), storage_id));
-
-        std::shared_ptr<fs::fsa::IFileSystem> storage_fs;
-        KUMO_TRY(OpenContentStorage(std::addressof(storage_fs), content_storage_id));
-
         std::shared_ptr<nca::Reader> reader;
-        { const Result rc = FindProgramContent(std::addressof(reader), storage_fs, RegisteredContentDirectory, program_id, 0); KUMO_TRY(rc == fs::ResultPathNotFound() ? fs::ResultTargetNotFound() : rc); }
-        KUMO_UNLESS(reader != nullptr, fs::ResultTargetNotFound());
+        KUMO_TRY(SearchRegisteredContent(&reader, ContentType::Program, program_id.value, storage_id));
         Log("[fs] program %016lx: found in the content storage (ncm is not running)\n", program_id.value);
 
         *out = std::move(reader);
@@ -315,6 +325,29 @@ namespace kumo::horizon::hzfs::content {
         KUMO_TRY(OpenProgramReader(&reader, program_id, storage_id));
         KUMO_UNLESS(reader->archive.HasSection(nca::ProgramSection_Data), fs::ResultTargetNotFound());
         KUMO_RETURN(nca::OpenRomStorage(out, std::move(reader), nca::ProgramSection_Data));
+    }
+
+    Result OpenDataRomStorage(std::shared_ptr<fs::IStorage> *out, u64 id, ncm::StorageId storage_id) {
+        KUMO_UNLESS(id != 0, fs::ResultInvalidArgument());
+        fs::ContentStorageId content_storage;
+        KUMO_TRY(GetContentStorageId(&content_storage, storage_id));
+
+        std::shared_ptr<nca::Reader> reader;
+        if (IsLocationResolverAvailable()) {
+            auto path = fs::AllocateShared<ContentPath>();
+            KUMO_UNLESS(path, fs::ResultAllocationMemoryFailed());
+            LrLocationResolver resolver{};
+            KUMO_TRY(lrOpenLocationResolver(static_cast<NcmStorageId>(storage_id), &resolver));
+            const kumo::ScopeExit close([&] { serviceClose(&resolver.s); });
+            KUMO_TRY(lrLrResolveDataPath(&resolver, id, path->str));
+            std::shared_ptr<fs::fsa::IFileSystem> base;
+            const char *content_path;
+            KUMO_TRY(ParseMountName(&base, &content_path, path->str));
+            KUMO_TRY(OpenContentReader(&reader, std::move(base), content_path, ContentType::Data, id));
+        } else {
+            KUMO_TRY(SearchRegisteredContent(&reader, ContentType::Data, id, storage_id));
+        }
+        return nca::OpenRomStorage(out, std::move(reader), 0);
     }
 
 }

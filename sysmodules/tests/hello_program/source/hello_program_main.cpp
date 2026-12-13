@@ -49,6 +49,22 @@ namespace {
         return 0;
     }
 
+    Result ReadSystemDataRomFs() {
+        constexpr u64 DataId = 0x0100000000001ff0;
+        constexpr char Text[] = "hello from SystemData";
+        KUMO_TRY(fsInitialize());
+        kumo::ScopeExit close_fs([] { fsExit(); });
+        KUMO_TRY(romfsMountFromDataArchive(DataId, NcmStorageId_BuiltInSystem, "fixture_data"));
+        kumo::ScopeExit unmount([] { romfsUnmount("fixture_data"); });
+        FILE *stream = std::fopen("fixture_data:/message.txt", "rb");
+        KUMO_UNLESS(stream != nullptr, MAKERESULT(2, 4000));
+        kumo::ScopeExit close_stream([&] { std::fclose(stream); });
+        char bytes[sizeof(Text)]{};
+        const size_t size = std::fread(bytes, 1, sizeof(bytes), stream);
+        KUMO_UNLESS(size == sizeof(Text) - 1 && std::memcmp(bytes, Text, size) == 0, MAKERESULT(2, 4000));
+        return 0;
+    }
+
     Result UseSdCard() {
         constexpr char Text[] = "written by a program the loader started\n";
         KUMO_TRY(fsInitialize());
@@ -109,6 +125,10 @@ int main(int, char **) {
         const int size = std::snprintf(failure, sizeof(failure),
                                        "[hello_program] RomFS filesystem and program storage: FAIL (rc=0x%x)\n", romfs);
         if (size > 0) svcOutputDebugString(failure, std::min<size_t>(size, sizeof(failure) - 1));
+    }
+    if (R_SUCCEEDED(ReadSystemDataRomFs())) {
+        constexpr char passed[] = "[hello_program] SystemData RomFS: PASS\n";
+        svcOutputDebugString(passed, sizeof(passed) - 1);
     }
     const Result rc = UseSdCard();
     Log("[hello_program] wrote and read back a file on the SD card: %s (rc=0x%x)\n",

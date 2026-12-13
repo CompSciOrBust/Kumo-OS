@@ -80,6 +80,13 @@ struct CreateApplicationSave {
 };
 static_assert(sizeof(CreateApplicationSave) == CreateApplicationSave::WireBytes);
 
+struct DataArchiveRequest {
+    static constexpr size_t WireBytes = 0x10;
+    u8 storage;
+    u8 pad[7];
+    u64 id;
+};
+
 struct RegisterProgram {
     static constexpr size_t WireBytes = 0x28;
     u8 storage_id;
@@ -403,6 +410,12 @@ class Proxy final : public ServiceObject {
                             KUMO_TRY(content::OpenProgramRomStorage(&storage, program.program_id, program.storage_id));
                             return ReturnObject<kumo::fs::StorageService>(args.reply, std::move(storage));
                         }>(201),
+            MakeCommand<Proxy, DataArchiveRequest, NoData, 0, 0,
+                        [](Proxy &, const DataArchiveRequest &in, NoData &, auto &args) -> Result {
+                            std::shared_ptr<IStorage> storage;
+                            KUMO_TRY(content::OpenDataRomStorage(&storage, in.id, static_cast<ncm::StorageId>(in.storage)));
+                            return ReturnObject<kumo::fs::StorageService>(args.reply, std::move(storage));
+                        }>(202),
             MakeCommand<Proxy, NoData, NoData, 0, 0,
                         [](Proxy &, const NoData &, NoData &, auto &args) {
                             return ReturnObject<DeviceOperator>(args.reply);
@@ -464,6 +477,7 @@ class Proxy final : public ServiceObject {
         case 80:
         case 110:
         case 200:
+        case 202:
         case 400:
             break;
         default:

@@ -20,6 +20,13 @@ inline Result StopByAlias(const char *alias) { return vmStopByAlias(alias); }
 inline Result RebootByAlias(const char *alias) { return vmRebootByAlias(alias); }
 inline Result ResetByAlias(const char *alias) { return vmResetByAlias(alias); }
 inline Result GetStateByAlias(const char *alias, VmState &out) { return vmGetStateByAlias(alias, &out); }
+inline Result GetInfoByAlias(const char *alias, VmInfo &out) { return vmGetInfoByAlias(alias, &out); }
+inline Result GetCpuUsageByAlias(const char *alias, const VmUsageWindow *window, VmUsageHistory &out) {
+    return vmGetCpuUsageByAlias(alias, window, &out);
+}
+inline Result GetNetworkUsageByAlias(const char *alias, const VmUsageWindow *window, VmUsageHistory &out) {
+    return vmGetNetworkUsageByAlias(alias, window, &out);
+}
 inline Result GetSerialOutputByAlias(const char *alias, const VmSerialOptions &options,
                                      void *serial, size_t capacity, VmOperationResult &out) {
     return vmGetSerialOutputByAlias(alias, &options, serial, capacity, &out);
@@ -33,6 +40,7 @@ public:
     Result BeginSerial(const VmSerialOptions &options, VmStatus &status) {
         return vmBegin(&handle_, VmGetSerialOutput, &options, &status);
     }
+    Result GetInfoResult(VmInfo &out, VmStatus &status) { return vmGetInfoResult(&handle_, &out, &status); }
     Result GetStateResult(VmStateResult &out) { return vmGetStateResult(&handle_, &out); }
     Result WaitState(u64 timeout_ns, VmStateResult &out) { return vmWaitState(&handle_, timeout_ns, &out); }
     Result GetEvent(Event &out) { return vmGetEvent(&handle_, &out); }

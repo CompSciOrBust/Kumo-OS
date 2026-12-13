@@ -10,7 +10,7 @@ extern "C" {
 enum { VmMaxAliasBytes = 64, VmMaxSerialBytes = 1024 * 1024, VmMaxConfigBytes = 64 * 1024 };
 
 typedef enum {
-    VmStart, VmStop, VmGetSerialOutput, VmReboot, VmReset, VmGetState
+    VmStart, VmStop, VmGetSerialOutput, VmReboot, VmReset, VmGetState, VmGetInfo, VmGetCpuUsage, VmGetNetworkUsage
 } VmAction;
 
 typedef enum {
@@ -59,6 +59,49 @@ typedef struct VmOperationResult {
     char serial_timestamp[32];
 } VmOperationResult;
 
+typedef struct {
+    // Provider name. Empty for an EC2 instance without a Name tag.
+    char name[1025];
+    // EC2 instance type or the final component of the GCE machine type URL.
+    char machine_type[128];
+    // Primary interface IPv4 addresses. Empty when unassigned.
+    char internal_ip[16];
+    char public_ip[16];
+    // EC2 instance ID or the decimal GCE instance ID.
+    char instance_id[32];
+    // Architecture such as arm64 or x86_64. Empty when unavailable.
+    char architecture[32];
+} VmInfo;
+
+enum { VmMaxUsageSamples = 288, VmDefaultUsageBucketSeconds = 300 };
+enum { VmUsageHasCpu = 1, VmUsageHasReceived = 2, VmUsageHasSent = 4 };
+
+typedef struct {
+    // UTC Unix seconds. Set both to zero for the latest hour of complete buckets.
+    u64 start_time;
+    u64 end_time;
+    // Zero selects 300 seconds. Otherwise use a multiple of 300 up to 3600.
+    u32 bucket_seconds;
+    u32 reserved;
+} VmUsageWindow;
+
+typedef struct {
+    double cpu_percent;
+    u64 bytes_received;
+    u64 bytes_sent;
+    // Bits identify which values were reported for this bucket.
+    u32 available;
+    u32 reserved;
+} VmUsageSample;
+
+typedef struct {
+    VmUsageWindow window;
+    u32 sample_count;
+    u32 reserved;
+    // Oldest first. Sample i starts at window.start_time + i * window.bucket_seconds.
+    VmUsageSample samples[VmMaxUsageSamples];
+} VmUsageHistory;
+
 typedef struct { Service session; } VmOperation;
 typedef struct VmProtocol {
 #ifdef __cplusplus
@@ -90,6 +133,9 @@ Result vmWait(VmOperation *operation, u64 timeout_ns, void *serial, size_t capac
 Result vmGetStateResult(VmOperation *operation, VmStateResult *out);
 Result vmWaitState(VmOperation *operation, u64 timeout_ns, VmStateResult *out);
 
+// Read the result of a VmGetInfo operation. Info is valid when out_status is VmOk.
+Result vmGetInfoResult(VmOperation *operation, VmInfo *out, VmStatus *out_status);
+
 // Open, submit, wait and close the operation. Mutations are never resubmitted.
 // A wait failure can leave a submitted operation in progress.
 Result vmStartByAlias(const char *alias);
@@ -97,6 +143,11 @@ Result vmStopByAlias(const char *alias);
 Result vmRebootByAlias(const char *alias);
 Result vmResetByAlias(const char *alias);
 Result vmGetStateByAlias(const char *alias, VmState *out);
+Result vmGetInfoByAlias(const char *alias, VmInfo *out);
+// Explicit windows must align to bucket boundaries and cover at most VmMaxUsageSamples buckets.
+// A null window selects the default. Only the requested metric fields are populated.
+Result vmGetCpuUsageByAlias(const char *alias, const VmUsageWindow *window, VmUsageHistory *out);
+Result vmGetNetworkUsageByAlias(const char *alias, const VmUsageWindow *window, VmUsageHistory *out);
 // On VmBufferTooSmall, out contains the required size. A new call fetches fresh output.
 // Outputs are valid on success or VmBufferTooSmall.
 Result vmGetSerialOutputByAlias(const char *alias, const VmSerialOptions *options,

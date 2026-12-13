@@ -78,6 +78,7 @@ struct Runtime {
     std::atomic<unsigned> active{};
     Worker worker;
     Worker state_worker;
+    Worker usage_worker;
 };
 
 class Operation final : public ServiceObject {
@@ -117,12 +118,45 @@ public:
                             out = {self.reply_.result.status, self.reply_.state, self.reply_.result.http_status};
                             return 0;
                         }>(GetStateResult),
+            MakeCommand<Operation, NoData, u32, 0, 1,
+                        [](Operation &self, const NoData &, u32 &out, Arguments<0, 1> &args) -> Result {
+                            const auto buffer = args.Out(0);
+                            if (!buffer.GetPointer() || buffer.GetSize() != sizeof(VmInfo))
+                                return VM_RESULT_FROM_STATUS(VmInvalidArgument);
+                            std::scoped_lock lock(self.mutex_);
+                            if (self.submitted_ && self.request_.action != VmGetInfo)
+                                return VM_RESULT_FROM_STATUS(VmInvalidArgument);
+                            out = self.reply_.result.status;
+                            if (out == VmOk)
+                                std::memcpy(buffer.GetPointer(), &self.reply_.info, sizeof(VmInfo));
+                            return 0;
+                        }>(GetInfoResult, Mapped),
+            MakeCommand<Operation, UsageRequest, u32, 0, 0,
+                        [](Operation &self, const UsageRequest &in, u32 &out, Arguments<0, 0> &) -> Result {
+                            out = self.BeginUsageOperation(in);
+                            return 0;
+                        }>(BeginUsage),
+            MakeCommand<Operation, NoData, u32, 0, 1,
+                        [](Operation &self, const NoData &, u32 &out, Arguments<0, 1> &args) -> Result {
+                            const auto buffer = args.Out(0);
+                            if (!buffer.GetPointer() || buffer.GetSize() != sizeof(VmUsageHistory))
+                                return VM_RESULT_FROM_STATUS(VmInvalidArgument);
+                            std::scoped_lock lock(self.mutex_);
+                            if (self.submitted_ && !IsUsageAction(self.request_.action))
+                                return VM_RESULT_FROM_STATUS(VmInvalidArgument);
+                            out = self.reply_.result.status;
+                            if (out == VmOk)
+                                std::memcpy(buffer.GetPointer(), self.reply_.usage.get(), sizeof(VmUsageHistory));
+                            return 0;
+                        }>(GetUsageResult, Mapped),
         });
         return commands.Dispatch(this, request, reply);
     }
 
     void Run() {
-        auto result = Execute(target_, request_);
+        auto result = IsUsageAction(request_.action)
+            ? ExecuteUsage(target_, usage_request_)
+            : Execute(target_, request_);
         std::scoped_lock lock(mutex_);
         reply_ = std::move(result);
         eventFire(&event_);
@@ -130,7 +164,7 @@ public:
 
 private:
     VmStatus BeginOperation(const Request &request) {
-        if (request.action > VmGetState ||
+        if (request.action > VmGetInfo ||
             (request.action != VmGetSerialOutput && (request.port || request.offset)) ||
             (request.action == VmGetSerialOutput &&
              (request.port > 4 || (target_.provider == kumo::cloud::Cloud::Aws &&
@@ -143,8 +177,28 @@ private:
         if (submitted_)
             return VmInvalidArgument;
         request_ = request;
-        auto &worker = request.action == VmGetState ? runtime_.state_worker : runtime_.worker;
+        auto &worker = request.action == VmGetState || request.action == VmGetInfo
+            ? runtime_.state_worker : runtime_.worker;
         if (!worker.Submit(*this))
+            return VmBusy;
+        submitted_ = true;
+        return VmOk;
+    }
+
+    VmStatus BeginUsageOperation(UsageRequest request) {
+        if (!IsUsageAction(request.action) || request.reserved)
+            return VmInvalidArgument;
+        if (!(target_.actions & (1u << request.action)))
+            return VmAccessDenied;
+        if (const auto status = ResolveUsageWindow(request.window); status != VmOk)
+            return status;
+
+        std::scoped_lock lock(mutex_);
+        if (submitted_)
+            return VmInvalidArgument;
+        request_.action = request.action;
+        usage_request_ = request;
+        if (!runtime_.usage_worker.Submit(*this))
             return VmBusy;
         submitted_ = true;
         return VmOk;
@@ -168,6 +222,7 @@ private:
     Event event_{};
     bool submitted_ = false;
     Request request_{};
+    UsageRequest usage_request_{};
     Reply reply_{};
 };
 
@@ -233,7 +288,7 @@ public:
         static constexpr CommandTable commands({
             MakeCommand<Root, NoData, VmProtocol, 0, 0,
                         [](Root &, const NoData &, VmProtocol &out, Arguments<0, 0> &) -> Result {
-                            out = {1, 0, Actions, VmMaxAliasBytes, VmMaxSerialBytes};
+                            out = {1, 2, Actions, VmMaxAliasBytes, VmMaxSerialBytes};
                             return 0;
                         }>(GetProtocol),
             MakeCommand<Root, NoData, NoData, 1, 0,
@@ -308,7 +363,8 @@ int main() {
         return Fail("[vm] invalid or unavailable configuration or credentials\n");
 
     if (R_FAILED(socketInitializeDefault()) || curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK ||
-        R_FAILED(runtime.worker.Start()) || R_FAILED(runtime.state_worker.Start()))
+        R_FAILED(runtime.worker.Start()) || R_FAILED(runtime.state_worker.Start()) ||
+        R_FAILED(runtime.usage_worker.Start()))
         return Fail("[vm] could not initialize transport or worker\n");
 
     ObjectServer server({24, 24, 32});

@@ -2,8 +2,13 @@
 
 #include <kumo/cloud/aws_query_signing.hpp>
 
+#include <arpa/inet.h>
 #include <charconv>
+#include <chrono>
+#include <cmath>
 #include <cstring>
+#include <cstdlib>
+#include <rapidjson/stringbuffer.h>
 
 namespace kumo::vm {
 namespace {
@@ -98,18 +103,16 @@ VmStatus StatusOf(const HttpReply &reply, bool mutation) {
     return VmProviderError;
 }
 
-HttpReply Ec2Query(const Target &target, const char *action, bool console = false) {
+HttpReply AwsQuery(const Target &target, std::string_view service, const std::string &form, size_t limit) {
     cloud::AwsCredentials credentials;
     if (!GetAwsIdentity(target, credentials))
         return {};
-    const auto host = "ec2." + target.region +
+    const auto host = std::string(service) + "." + target.region +
                       (target.region.starts_with("cn-") ? ".amazonaws.com.cn" : ".amazonaws.com");
-    const auto form = "Action=" + std::string(action) + "&Version=2016-11-15" +
-                      (console ? "&InstanceId=" : "&InstanceId.1=") + target.instance;
     constexpr char ContentType[] = "application/x-www-form-urlencoded";
     char stamp[32];
     std::string authorization;
-    if (!cloud::SignRegionalAwsPost(credentials, host, target.region, "ec2", ContentType, {}, form,
+    if (!cloud::SignRegionalAwsPost(credentials, host, target.region, service, ContentType, {}, form,
                                     stamp, authorization))
         return {};
     const auto auth = "Authorization: " + authorization;
@@ -118,7 +121,13 @@ HttpReply Ec2Query(const Target &target, const char *action, bool console = fals
         ? std::string{} : "X-Amz-Security-Token: " + credentials.session_token;
     return Fetch("https://" + host + "/", &form,
                  {"Content-Type: application/x-www-form-urlencoded", auth.c_str(), date.c_str(), session.c_str()},
-                 console ? SerialWireLimit : ControlLimit);
+                 limit);
+}
+
+HttpReply Ec2Query(const Target &target, const char *action, bool console = false) {
+    const auto form = "Action=" + std::string(action) + "&Version=2016-11-15" +
+                      (console ? "&InstanceId=" : "&InstanceId.1=") + target.instance;
+    return AwsQuery(target, "ec2", form, console ? SerialWireLimit : ControlLimit);
 }
 
 VmStatus Ec2Status(const HttpReply &reply, bool mutation) {
@@ -152,7 +161,88 @@ Reply Ec2Console(const Target &target) {
     return reply;
 }
 
-Reply Ec2State(const Target &target) {
+bool DecodeTag(std::string_view value, rapidjson::StringBuffer &out) {
+    constexpr std::pair<std::string_view, char> entities[] = {
+        {"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'}, {"apos", '\''},
+    };
+    while (!value.empty()) {
+        const auto ch = value.front();
+        value.remove_prefix(1);
+        if (ch == '<' || ch == '\0')
+            return false;
+        if (ch != '&') {
+            out.Put(ch);
+            continue;
+        }
+
+        const auto end = value.find(';');
+        if (end == value.npos)
+            return false;
+        auto entity = value.substr(0, end);
+        value.remove_prefix(end + 1);
+        const auto named = std::ranges::find(entities, entity, [](const auto &item) { return item.first; });
+        if (!entity.starts_with('#')) {
+            if (named == std::end(entities))
+                return false;
+            out.Put(named->second);
+            continue;
+        }
+
+        entity.remove_prefix(1);
+        const bool hex = entity.starts_with('x');
+        if (hex)
+            entity.remove_prefix(1);
+        unsigned codepoint = 0;
+        const auto last = entity.data() + entity.size();
+        const auto [ptr, error] = std::from_chars(entity.data(), last, codepoint, hex ? 16 : 10);
+        if (error != std::errc{} || ptr != last || !codepoint || codepoint > 0x10ffff ||
+            (codepoint >= 0xd800 && codepoint <= 0xdfff))
+            return false;
+        rapidjson::UTF8<>::Encode(out, codepoint);
+    }
+    return true;
+}
+
+std::string_view Ec2Name(std::string_view xml) {
+    auto tags = Element(xml, "tagSet");
+    constexpr std::string_view close = "</item>";
+    for (auto end = tags.find(close); end != tags.npos; end = tags.find(close)) {
+        const auto item = Element(tags.substr(0, end + close.size()), "item");
+        if (Scalar(item, "key") == "Name")
+            return Element(item, "value");
+        tags.remove_prefix(end + close.size());
+    }
+    return {};
+}
+
+template <size_t Size>
+bool CopyInfoField(std::string_view value, char (&out)[Size]) {
+    if (value.size() >= Size || value.find('\0') != value.npos)
+        return false;
+    value.copy(out, value.size());
+    return true;
+}
+
+bool CopyIpv4(std::string_view address, char (&out)[16]) {
+    if (!CopyInfoField(address, out))
+        return false;
+    in_addr parsed{};
+    return address.empty() || inet_pton(AF_INET, out, &parsed) == 1;
+}
+
+Reply InstanceInfo(std::string_view id, std::string_view name, std::string_view machine_type,
+                   std::string_view architecture, std::string_view internal_ip, std::string_view public_ip,
+                   long http_status) {
+    auto reply = WithStatus(VmOk, http_status);
+    if (id.empty() || machine_type.empty() ||
+        !CopyInfoField(id, reply.info.instance_id) || !CopyInfoField(name, reply.info.name) ||
+        !CopyInfoField(machine_type, reply.info.machine_type) || !CopyInfoField(architecture, reply.info.architecture) ||
+        !CopyIpv4(internal_ip, reply.info.internal_ip) || !CopyIpv4(public_ip, reply.info.public_ip))
+        return WithStatus(VmProviderError, http_status);
+    return reply;
+}
+
+Reply Ec2Describe(const Target &target, bool info = false) {
     const auto response = Ec2Query(target, "DescribeInstances");
     const auto status = Ec2Status(response, false);
     if (status != VmOk)
@@ -163,8 +253,30 @@ Reply Ec2State(const Target &target) {
                        response.body.find("<reservationSet />") != std::string::npos))
         return WithStatus(VmNotFound, response.status);
 
+    if (id != target.instance)
+        return WithStatus(VmProviderError, response.status);
+    if (info) {
+        // Interface records can repeat fields such as privateIpAddress.
+        auto instance = response.body;
+        constexpr std::string_view interface_end = "</networkInterfaceSet>";
+        const auto start = instance.find("<networkInterfaceSet>");
+        if (start != instance.npos) {
+            const auto end = instance.find(interface_end, start);
+            if (end == instance.npos)
+                return WithStatus(VmProviderError, response.status);
+            instance.erase(start, end + interface_end.size() - start);
+        }
+
+        rapidjson::StringBuffer name;
+        if (!DecodeTag(Ec2Name(instance), name))
+            return WithStatus(VmProviderError, response.status);
+        return InstanceInfo(id, {name.GetString(), name.GetSize()}, Scalar(instance, "instanceType"),
+                            Scalar(instance, "architecture"), Scalar(instance, "privateIpAddress"),
+                            Scalar(instance, "ipAddress"), response.status);
+    }
+
     const auto state = Scalar(Element(response.body, "instanceState"), "name");
-    if (id != target.instance || state.empty())
+    if (state.empty())
         return WithStatus(VmProviderError, response.status);
 
     constexpr std::pair<std::string_view, VmState> states[] = {
@@ -208,7 +320,7 @@ Reply Ec2Lifecycle(const Target &target, bool start) {
     const auto deadline = Now() + PollDuration;
     while (Now() + PollInterval < deadline) {
         svcSleepThread(PollInterval);
-        const auto state = Ec2State(target);
+        const auto state = Ec2Describe(target);
         response.status = state.result.http_status;
         if (state.result.status != VmOk)
             continue;
@@ -260,6 +372,54 @@ Reply GceConsole(const Target &target, const std::string &url, const wire::Reque
     reply.result.serial_size = contents.size();
     reply.result.serial_flags = VmSerialHasOffsets;
     return reply;
+}
+
+const rapidjson::Value *FirstArrayEntry(const rapidjson::Value &object, const char *field) {
+    if (!object.IsObject())
+        return nullptr;
+    const auto member = object.FindMember(field);
+    return member != object.MemberEnd() && member->value.IsArray() && !member->value.Empty()
+        ? &member->value[0u] : nullptr;
+}
+
+std::string_view GceArchitecture(const rapidjson::Value &instance) {
+    const auto disks = instance.FindMember("disks");
+    if (disks == instance.MemberEnd() || !disks->value.IsArray())
+        return {};
+    for (const auto &disk : disks->value.GetArray()) {
+        if (!disk.IsObject() || !disk.HasMember("boot") || !disk["boot"].IsTrue())
+            continue;
+        const auto architecture = Field(disk, "architecture");
+        if (architecture == "ARM64")
+            return "arm64";
+        if (architecture == "X86_64")
+            return "x86_64";
+        break;
+    }
+    return {};
+}
+
+Reply GceInfo(const Target &target, const std::string &url) {
+    const auto response = GceRequest(target, url + "?fields=id,name,machineType,disks/boot,disks/architecture,"
+        "networkInterfaces/networkIP,networkInterfaces/accessConfigs/natIP");
+    const auto status = StatusOf(response, false);
+    if (status != VmOk)
+        return WithStatus(status, response.status);
+
+    const auto instance = Parse(response);
+    const auto name = Field(instance, "name");
+    if (instance.HasParseError() || !instance.IsObject() || name != target.instance)
+        return WithStatus(VmProviderError, response.status);
+
+    auto machine_type = Field(instance, "machineType");
+    const auto slash = machine_type.rfind('/');
+    if (slash != machine_type.npos)
+        machine_type.remove_prefix(slash + 1);
+    const auto *interface = FirstArrayEntry(instance, "networkInterfaces");
+    const auto *access = interface ? FirstArrayEntry(*interface, "accessConfigs") : nullptr;
+    return InstanceInfo(Field(instance, "id"), name, machine_type, GceArchitecture(instance),
+                        interface ? Field(*interface, "networkIP") : std::string_view{},
+                        access ? Field(*access, "natIP") : std::string_view{}, response.status);
 }
 
 Reply GceState(const Target &target, const std::string &url) {
@@ -326,7 +486,275 @@ Reply GceLifecycle(const Target &target, const std::string &zone, const std::str
     }
 }
 
+enum class Metric { Cpu, Received, Sent };
+
+struct MetricSpec {
+    Metric metric;
+    const char *aws_name;
+    const char *gce_name;
+};
+
+constexpr MetricSpec CpuMetric{Metric::Cpu, "CPUUtilization", "cpu/utilization"};
+constexpr MetricSpec ReceivedMetric{Metric::Received, "NetworkIn", "network/received_bytes_count"};
+constexpr MetricSpec SentMetric{Metric::Sent, "NetworkOut", "network/sent_bytes_count"};
+
+std::string EncodeQuery(std::string_view input) {
+    constexpr char hex[] = "0123456789ABCDEF";
+    std::string encoded;
+    for (unsigned char ch : input) {
+        if (cloud::AsciiLowerOrDigit(ch) || (ch >= 'A' && ch <= 'Z') || ch == '-' || ch == '_' || ch == '.') {
+            encoded += static_cast<char>(ch);
+        } else {
+            encoded += '%';
+            encoded += hex[ch >> 4];
+            encoded += hex[ch & 15];
+        }
+    }
+    return encoded;
+}
+
+std::string MetricTime(u64 timestamp) {
+    const time_t seconds = timestamp;
+    tm utc{};
+    char text[24];
+    if (!gmtime_r(&seconds, &utc) || !std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &utc))
+        return {};
+    return text;
+}
+
+template<class Number>
+bool ParseNumber(std::string_view text, Number &value) {
+    if (text.empty())
+        return false;
+    const auto end = text.data() + text.size();
+    const auto [ptr, error] = std::from_chars(text.data(), end, value);
+    return error == std::errc{} && ptr == end;
+}
+
+bool ParseNumber(std::string_view text, double &value) {
+    if (text.empty())
+        return false;
+    const std::string terminated(text);
+    char *end{};
+    value = std::strtod(terminated.c_str(), &end);
+    return end == terminated.c_str() + terminated.size() && std::isfinite(value);
+}
+
+bool ParseMetricTime(std::string_view text, u64 &timestamp) {
+    using namespace std::chrono;
+    if (text.size() < 20 || text[4] != '-' || text[7] != '-' || text[10] != 'T' ||
+        text[13] != ':' || text[16] != ':' || text.back() != 'Z')
+        return false;
+    if (text.size() > 20 &&
+        (text[19] != '.' || text.size() == 21 ||
+         !std::ranges::all_of(text.substr(20, text.size() - 21), [](char ch) { return ch >= '0' && ch <= '9'; })))
+        return false;
+    unsigned year_value, month_value, day_value, hour, minute, second;
+    if (!ParseNumber(text.substr(0, 4), year_value) || !ParseNumber(text.substr(5, 2), month_value) ||
+        !ParseNumber(text.substr(8, 2), day_value) || !ParseNumber(text.substr(11, 2), hour) ||
+        !ParseNumber(text.substr(14, 2), minute) || !ParseNumber(text.substr(17, 2), second) ||
+        year_value < 1970 || hour > 23 || minute > 59 || second > 59)
+        return false;
+    const year_month_day date{year{static_cast<int>(year_value)}, month{month_value}, day{day_value}};
+    if (!date.ok())
+        return false;
+    timestamp = duration_cast<seconds>(sys_days(date).time_since_epoch()).count()
+              + hour * 3600 + minute * 60 + second;
+    return true;
+}
+
+u32 MetricFlag(Metric metric) {
+    switch (metric) {
+        case Metric::Cpu: return VmUsageHasCpu;
+        case Metric::Received: return VmUsageHasReceived;
+        case Metric::Sent: return VmUsageHasSent;
+    }
+    return 0;
+}
+
+bool StoreMetric(VmUsageHistory &history, Metric metric, u64 timestamp, double cpu, u64 bytes) {
+    const auto &window = history.window;
+    if (timestamp < window.start_time || timestamp >= window.end_time ||
+        (timestamp - window.start_time) % window.bucket_seconds)
+        return false;
+    auto &sample = history.samples[(timestamp - window.start_time) / window.bucket_seconds];
+    const auto flag = MetricFlag(metric);
+    if (sample.available & flag)
+        return false;
+    switch (metric) {
+        case Metric::Cpu:
+            if (!std::isfinite(cpu) || cpu < 0)
+                return false;
+            sample.cpu_percent = cpu;
+            break;
+        case Metric::Received: sample.bytes_received = bytes; break;
+        case Metric::Sent: sample.bytes_sent = bytes; break;
+    }
+    sample.available |= flag;
+    return true;
+}
+
+VmStatus AwsMetric(const Target &target, const MetricSpec &spec, VmUsageHistory &history) {
+    const bool cpu = spec.metric == Metric::Cpu;
+    const auto &window = history.window;
+    const auto form = "Action=GetMetricStatistics&Version=2010-08-01&Namespace=AWS%2FEC2&MetricName=" +
+        std::string(spec.aws_name) + "&Dimensions.member.1.Name=InstanceId&Dimensions.member.1.Value=" +
+        target.instance + "&Statistics.member.1=" + (cpu ? "Average" : "Sum") +
+        "&Period=" + std::to_string(window.bucket_seconds) +
+        "&StartTime=" + EncodeQuery(MetricTime(window.start_time)) +
+        "&EndTime=" + EncodeQuery(MetricTime(window.end_time));
+    const auto response = AwsQuery(target, "monitoring", form, ControlLimit);
+    if (const auto status = Ec2Status(response, false); status != VmOk)
+        return status;
+
+    const auto xml = Element(response.body, "GetMetricStatisticsResult");
+    if (xml.empty())
+        return VmProviderError;
+    auto points = Element(xml, "Datapoints");
+    if (points.empty() && xml.find("<Datapoints>") == xml.npos &&
+        xml.find("<Datapoints/>") == xml.npos && xml.find("<Datapoints />") == xml.npos)
+        return VmProviderError;
+    constexpr std::string_view member_end = "</member>";
+    for (auto start = points.find("<member>"); start != points.npos; start = points.find("<member>")) {
+        const auto end = points.find(member_end, start);
+        if (end == points.npos)
+            return VmProviderError;
+        const auto point = points.substr(start, end + member_end.size() - start);
+        u64 timestamp{}, bytes{};
+        double value{};
+        if (!ParseMetricTime(Scalar(point, "Timestamp"), timestamp) ||
+            !ParseNumber(Scalar(point, cpu ? "Average" : "Sum"), value))
+            return VmProviderError;
+        if (!cpu) {
+            // CloudWatch serializes byte counts as doubles.
+            if (!std::isfinite(value) || value < 0 || value >= 0x1p64 || std::trunc(value) != value)
+                return VmProviderError;
+            bytes = static_cast<u64>(value);
+        }
+        if (!StoreMetric(history, spec.metric, timestamp, value, bytes))
+            return VmProviderError;
+        points.remove_prefix(end + member_end.size());
+    }
+    return VmOk;
+}
+
+VmStatus GceMetric(const Target &target, std::string_view instance_id, const MetricSpec &spec,
+                   VmUsageHistory &history) {
+    const bool cpu = spec.metric == Metric::Cpu;
+    const auto &window = history.window;
+    const auto filter = R"(metric.type="compute.googleapis.com/instance/)" + std::string(spec.gce_name) +
+        R"(" AND resource.type="gce_instance" AND resource.labels.instance_id=")" +
+        std::string(instance_id) + R"(" AND resource.labels.project_id=")" + target.project +
+        R"(" AND resource.labels.zone=")" + target.zone + '"';
+    const auto url = "https://monitoring.googleapis.com/v3/projects/" + target.project +
+        "/timeSeries?filter=" + EncodeQuery(filter) +
+        "&interval.startTime=" + EncodeQuery(MetricTime(window.start_time)) +
+        "&interval.endTime=" + EncodeQuery(MetricTime(window.end_time)) +
+        "&aggregation.alignmentPeriod=" + std::to_string(window.bucket_seconds) +
+        "s&aggregation.perSeriesAligner=" + (cpu ? "ALIGN_MEAN" : "ALIGN_SUM") +
+        "&aggregation.crossSeriesReducer=" + (cpu ? "REDUCE_MEAN" : "REDUCE_SUM") +
+        "&view=FULL&pageSize=" + std::to_string(VmMaxUsageSamples + 1);
+    const auto response = GceRequest(target, url);
+    if (const auto status = StatusOf(response, false); status != VmOk)
+        return status;
+
+    const auto doc = Parse(response);
+    if (doc.HasParseError() || !doc.IsObject() || !Field(doc, "nextPageToken").empty() || doc.HasMember("executionErrors"))
+        return VmProviderError;
+    if (!doc.HasMember("timeSeries"))
+        return VmOk;
+    const auto &series = doc["timeSeries"];
+    if (!series.IsArray() || series.Size() > 1)
+        return VmProviderError;
+    if (series.Empty())
+        return VmOk;
+    const auto &entry = series[0u];
+    if (!entry.IsObject() || !entry.HasMember("points") || !entry["points"].IsArray())
+        return VmProviderError;
+    for (const auto &point : entry["points"].GetArray()) {
+        if (!point.IsObject() || !point.HasMember("interval") || !point.HasMember("value") ||
+            !point["value"].IsObject())
+            return VmProviderError;
+        u64 end{}, bytes{};
+        if (!ParseMetricTime(Field(point["interval"], "endTime"), end))
+            return VmProviderError;
+        // The monitoring interval is start-exclusive. Aligned samples are labeled by bucket end.
+        if (end == window.start_time)
+            continue;
+        if (end < window.start_time + window.bucket_seconds || end > window.end_time)
+            return VmProviderError;
+        const auto &value = point["value"];
+        double percent{};
+        if (cpu) {
+            if (!value.HasMember("doubleValue") || !value["doubleValue"].IsNumber())
+                return VmProviderError;
+            percent = value["doubleValue"].GetDouble() * 100;
+        } else if (!ParseNumber(Field(value, "int64Value"), bytes)) {
+            return VmProviderError;
+        }
+        if (!StoreMetric(history, spec.metric, end - window.bucket_seconds, percent, bytes))
+            return VmProviderError;
+    }
+    return VmOk;
+}
+
 } // namespace
+
+VmStatus ResolveUsageWindow(VmUsageWindow &window) {
+    if (!window.bucket_seconds)
+        window.bucket_seconds = VmDefaultUsageBucketSeconds;
+    const auto bucket = window.bucket_seconds;
+    if (window.reserved || bucket > 3600 || bucket % VmDefaultUsageBucketSeconds ||
+        static_cast<bool>(window.start_time) != static_cast<bool>(window.end_time))
+        return VmInvalidArgument;
+
+    u64 now{};
+    if (!NetworkTime(now))
+        return VmUnavailable;
+    if (!window.end_time) {
+        window.end_time = now - now % bucket;
+        window.start_time = window.end_time - (3600 / bucket) * bucket;
+    }
+
+    constexpr u64 MaxAge = 63 * 24 * 60 * 60;
+    if (window.end_time > now || window.end_time <= window.start_time ||
+        now - window.start_time > MaxAge || window.start_time % bucket || window.end_time % bucket ||
+        (window.end_time - window.start_time) / bucket > VmMaxUsageSamples)
+        return VmInvalidArgument;
+    return VmOk;
+}
+
+Reply ExecuteUsage(const Target &target, const wire::UsageRequest &request) {
+    auto reply = WithStatus(VmOk);
+    reply.usage = std::make_unique<VmUsageHistory>();
+    auto &history = *reply.usage;
+    history.window = request.window;
+    history.sample_count = (history.window.end_time - history.window.start_time) / history.window.bucket_seconds;
+
+    const bool aws = target.provider == cloud::Cloud::Aws;
+    VmInfo identity{};
+    if (!aws) {
+        const auto instance = Execute(target, {VmGetInfo, 0, 0});
+        if (instance.result.status != VmOk)
+            return WithStatus(static_cast<VmStatus>(instance.result.status), instance.result.http_status);
+        identity = instance.info;
+        u64 id{};
+        if (!ParseNumber(identity.instance_id, id))
+            return WithStatus(VmProviderError);
+    }
+
+    const auto fetch = [&](const MetricSpec &spec) {
+        return aws ? AwsMetric(target, spec, history) : GceMetric(target, identity.instance_id, spec, history);
+    };
+    if (request.action == VmGetCpuUsage) {
+        reply.result.status = fetch(CpuMetric);
+    } else {
+        reply.result.status = fetch(ReceivedMetric);
+        if (reply.result.status == VmOk)
+            reply.result.status = fetch(SentMetric);
+    }
+    return reply;
+}
 
 Reply Execute(const Target &target, const wire::Request &request) {
     if (target.provider == cloud::Cloud::Aws) {
@@ -335,7 +763,8 @@ Reply Execute(const Target &target, const wire::Request &request) {
             case VmStop: return Ec2Lifecycle(target, false);
             case VmGetSerialOutput: return Ec2Console(target);
             case VmReboot: return Ec2Reboot(target);
-            case VmGetState: return Ec2State(target);
+            case VmGetState: return Ec2Describe(target);
+            case VmGetInfo: return Ec2Describe(target, true);
             default: return WithStatus(VmInvalidArgument);
         }
     }
@@ -349,6 +778,7 @@ Reply Execute(const Target &target, const wire::Request &request) {
         case VmReset: return GceLifecycle(target, zone, url, static_cast<VmAction>(request.action));
         case VmGetSerialOutput: return GceConsole(target, url, request);
         case VmGetState: return GceState(target, url);
+        case VmGetInfo: return GceInfo(target, url);
         default: return WithStatus(VmInvalidArgument);
     }
 }

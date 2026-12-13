@@ -112,6 +112,18 @@ Result vmGetStateResult(VmOperation *operation, VmStateResult *out) {
     return serviceDispatchOut(&operation->session, GetStateResult, *out);
 }
 
+Result vmGetInfoResult(VmOperation *operation, VmInfo *out, VmStatus *out_status) {
+    if (!operation || !serviceIsActive(&operation->session) || !out || !out_status)
+        return Invalid;
+    u32 status{};
+    const auto result = serviceDispatchOut(&operation->session, GetInfoResult, status,
+                                           .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                                           .buffers = {{out, sizeof(*out)}});
+    if (R_SUCCEEDED(result))
+        *out_status = static_cast<VmStatus>(status);
+    return result;
+}
+
 namespace {
 template <typename T, typename ReadResult>
 Result WaitForResult(VmOperation *operation, u64 timeout_ns, T *out, ReadResult read) {
@@ -147,18 +159,39 @@ constexpr u64 ActionTimeout = 115 * Second;
 constexpr u64 StopTimeout = 205 * Second;
 
 template <typename Wait>
-Result RunByAlias(const char *alias, VmAction action, const VmSerialOptions *options, Wait wait) {
+Result RunByAlias(const char *alias, VmAction action, const VmSerialOptions *options, Wait wait, const VmUsageWindow *window = nullptr) {
     VmOperation operation{};
     auto result = vmOpenOperation(alias, &operation);
     if (R_FAILED(result))
         return result;
 
     VmStatus submission = VmPending;
-    result = vmBegin(&operation, action, options, &submission);
+    if (IsUsageAction(action)) {
+        const UsageRequest request{window ? *window : VmUsageWindow{}, static_cast<u32>(action), 0};
+        u32 status{};
+        result = serviceDispatchInOut(&operation.session, BeginUsage, request, status);
+        submission = static_cast<VmStatus>(status);
+    } else {
+        result = vmBegin(&operation, action, options, &submission);
+    }
     if (R_SUCCEEDED(result))
         result = submission == VmOk ? wait(&operation) : VM_RESULT_FROM_STATUS(submission);
     vmCloseOperation(&operation);
     return result;
+}
+
+Result UsageByAlias(const char *alias, VmAction action, const VmUsageWindow *window, VmUsageHistory *out) {
+    if (!out)
+        return Invalid;
+    return RunByAlias(alias, action, nullptr, [out](VmOperation *operation) -> Result {
+        struct { u32 status; } reply{};
+        const auto result = WaitForResult(operation, ActionTimeout, &reply, [&](auto *result) {
+            return serviceDispatchOut(&operation->session, GetUsageResult, result->status,
+                                      .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                                      .buffers = {{out, sizeof(*out)}});
+        });
+        return R_FAILED(result) ? result : VM_RESULT_FROM_STATUS(reply.status);
+    }, window);
 }
 
 Result LifecycleByAlias(const char *alias, VmAction action, u64 timeout) {
@@ -187,6 +220,26 @@ Result vmGetStateByAlias(const char *alias, VmState *out) {
         *out = static_cast<VmState>(state.state);
         return 0;
     });
+}
+
+Result vmGetInfoByAlias(const char *alias, VmInfo *out) {
+    if (!out)
+        return Invalid;
+    return RunByAlias(alias, VmGetInfo, nullptr, [out](VmOperation *operation) -> Result {
+        struct { VmStatus status; } reply{};
+        const auto result = WaitForResult(operation, ActionTimeout, &reply, [&](auto *result) {
+            return vmGetInfoResult(operation, out, &result->status);
+        });
+        return R_FAILED(result) ? result : VM_RESULT_FROM_STATUS(reply.status);
+    });
+}
+
+Result vmGetCpuUsageByAlias(const char *alias, const VmUsageWindow *window, VmUsageHistory *out) {
+    return UsageByAlias(alias, VmGetCpuUsage, window, out);
+}
+
+Result vmGetNetworkUsageByAlias(const char *alias, const VmUsageWindow *window, VmUsageHistory *out) {
+    return UsageByAlias(alias, VmGetNetworkUsage, window, out);
 }
 
 Result vmGetSerialOutputByAlias(const char *alias, const VmSerialOptions *options,

@@ -63,7 +63,7 @@ bool ParseTarget(const Value &entry, Target &target) {
     }
 
     const auto &actions = entry["actions"];
-    if (!actions.IsArray() || actions.Empty() || actions.Size() > 5)
+    if (!actions.IsArray() || actions.Empty() || actions.Size() > 8)
         return false;
     for (const auto &item : actions.GetArray()) {
         const auto action = AsString(item);
@@ -76,6 +76,12 @@ bool ParseTarget(const Value &entry, Target &target) {
             bit = 1u << VmGetSerialOutput;
         else if (action == "state")
             bit = 1u << VmGetState;
+        else if (action == "info")
+            bit = 1u << VmGetInfo;
+        else if (action == "cpu_usage")
+            bit = 1u << VmGetCpuUsage;
+        else if (action == "network_usage")
+            bit = 1u << VmGetNetworkUsage;
         else if (action == "reboot" && target.provider == Cloud::Aws)
             bit = 1u << VmReboot;
         else if (action == "reset" && target.provider == Cloud::Gcp)
@@ -107,7 +113,8 @@ bool LoadIdentity(const CredentialConfig &source, Identity &identity) {
             if (!loaded)
                 return false;
             identity.google = std::make_unique<GoogleServiceAccountToken>(
-                std::move(account), "https://www.googleapis.com/auth/compute");
+                std::move(account), "https://www.googleapis.com/auth/compute "
+                                    "https://www.googleapis.com/auth/monitoring.read");
             return true;
         }
     }

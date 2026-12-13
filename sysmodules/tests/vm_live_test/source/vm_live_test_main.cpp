@@ -23,6 +23,7 @@ namespace {
 constexpr char Alias[] = "live-test";
 constexpr u64 OperationTimeout = 115'000'000'000;
 std::array<unsigned char, VmMaxSerialBytes> serial;
+VmUsageHistory usage;
 
 void Log(const char *step, Result rc, u32 status, u32 http) {
     char line[160];
@@ -72,6 +73,51 @@ bool CheckSerial() {
            R_SUCCEEDED(rc) && next.status == VmOk && next.http_status == 200 &&
            (next.serial_flags & VmSerialHasOffsets) && next.serial_start >= first.serial_next &&
            next.serial_next >= next.serial_start;
+}
+
+void LogUsage(const char *step, Result rc, u32 flags) {
+    u32 samples = 0;
+    const auto total = R_SUCCEEDED(rc) && usage.sample_count <= VmMaxUsageSamples ? usage.sample_count : 0;
+    for (u32 i = 0; i < total; ++i)
+        if ((usage.samples[i].available & flags) == flags)
+            ++samples;
+    char line[160];
+    std::snprintf(line, sizeof(line), "[vm_live_test] %s rc=0x%x samples=%u/%u\n",
+                  step, rc, samples, total);
+    svcOutputDebugString(line, std::strlen(line));
+}
+
+bool CheckUsage() {
+    const auto cpu = vmGetCpuUsageByAlias(Alias, nullptr, &usage);
+    if (cpu == VM_RESULT_FROM_STATUS(VmAccessDenied))
+        return true; // Monitoring is opt-in. The runner requires these checks with --usage.
+
+    const auto valid = [](Result result, u32 flags) {
+        if (R_FAILED(result) || usage.sample_count != 12 ||
+            usage.window.bucket_seconds != VmDefaultUsageBucketSeconds ||
+            usage.window.end_time - usage.window.start_time != 3600)
+            return false;
+        for (u32 i = 0; i < usage.sample_count; ++i)
+            if (usage.samples[i].available & ~flags)
+                return false;
+        return true;
+    };
+    const bool cpu_ok = valid(cpu, VmUsageHasCpu);
+    LogUsage(cpu_ok ? "cpu usage matches" : "cpu usage failed", cpu, VmUsageHasCpu);
+
+    const auto network = vmGetNetworkUsageByAlias(Alias, nullptr, &usage);
+    const bool network_ok = valid(network, VmUsageHasReceived | VmUsageHasSent);
+    LogUsage(network_ok ? "network usage matches" : "network usage failed", network,
+             VmUsageHasReceived | VmUsageHasSent);
+    return cpu_ok && network_ok;
+}
+
+bool CheckInfo() {
+    VmInfo info{};
+    const auto rc = vmGetInfoByAlias(Alias, &info);
+    const bool pass = R_SUCCEEDED(rc) && info.instance_id[0] && info.architecture[0] && info.machine_type[0];
+    Log(pass ? "info matches" : "info failed", rc, 0, 0);
+    return pass;
 }
 
 bool CheckState(VmState expected) {
@@ -136,13 +182,17 @@ bool CheckRuntimeConfig(bool persistent) {
                           VM_RESULT_FROM_STATUS(VmAlreadyExists);
     const bool in_use = vmConfigRemoveCredential(credential, persistent) ==
                         VM_RESULT_FROM_STATUS(VmCredentialInUse);
+    VmInfo info{};
+    const bool info_denied = vmGetInfoByAlias(alias, &info) == VM_RESULT_FROM_STATUS(VmAccessDenied);
+    const bool usage_denied = vmGetCpuUsageByAlias(alias, nullptr, &usage) == VM_RESULT_FROM_STATUS(VmAccessDenied) &&
+        vmGetNetworkUsageByAlias(alias, nullptr, &usage) == VM_RESULT_FROM_STATUS(VmAccessDenied);
     const auto removed = vmConfigRemoveInstance(alias, persistent);
     const auto removed_credential = vmConfigRemoveCredential(credential, persistent);
     kumo::vm::Operation missing;
     const bool hidden = missing.Open(alias) == VM_RESULT_FROM_STATUS(VmNotFound);
     VmStatus status = VmPending;
     const bool retained_target = opened && R_SUCCEEDED(retained.Begin(VmStop, status)) && status == VmAccessDenied;
-    const bool pass = repeated && rejected && in_use && R_SUCCEEDED(removed) &&
+    const bool pass = repeated && rejected && in_use && info_denied && usage_denied && R_SUCCEEDED(removed) &&
                       R_SUCCEEDED(removed_credential) && hidden && retained_target;
     Log(pass ? "config passed" : "config failed", removed, status, removed_credential);
     return pass;
@@ -151,13 +201,13 @@ bool CheckRuntimeConfig(bool persistent) {
 bool Run() {
     VmProtocol protocol{};
     const auto protocol_result = vmGetProtocol(&protocol);
-    if (R_FAILED(protocol_result) || protocol.major != 1 || protocol.minor != 0 || (protocol.actions & 0x3f) != 0x3f ||
+    if (R_FAILED(protocol_result) || protocol.major != 1 || protocol.minor < 2 || (protocol.actions & 0x1ff) != 0x1ff ||
         protocol.max_serial_bytes < serial.size()) {
         Log("protocol check failed", protocol_result, 0, 0);
         return false;
     }
 
-    if (!CheckRuntimeConfig(false) || !CheckRuntimeConfig(true) || !WaitForNetworkTime())
+    if (!CheckRuntimeConfig(false) || !CheckRuntimeConfig(true) || !WaitForNetworkTime() || !CheckUsage() || !CheckInfo())
         return false;
 
     const auto start = kumo::vm::StartByAlias(Alias);

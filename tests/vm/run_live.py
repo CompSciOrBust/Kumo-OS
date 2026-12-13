@@ -27,6 +27,9 @@ def arguments():
         help="Start and then stop the target. Supply a disposable VM that is currently stopped.",
     )
 
+    parser.add_argument("--usage", action="store_true", help="Also test CPU and network history")
+    parser.add_argument("--require-usage-data", action="store_true",
+                        help="Require at least one populated CPU bucket and one bucket with both network totals")
     parser.add_argument("--restart", action="store_true", help="Also test EC2 reboot or GCE hard reset")
 
     providers = parser.add_subparsers(dest="provider", required=True)
@@ -43,6 +46,7 @@ def arguments():
     gcp.add_argument("--credentials", type=Path, required=True, help="GCP service-account JSON key")
 
     args = parser.parse_args()
+    args.usage = args.usage or args.require_usage_data
     if args.restart and not args.lifecycle:
         parser.error("--restart requires --lifecycle")
     if not args.firmware or not args.firmware.is_file():
@@ -80,7 +84,11 @@ def stage_image(args, work):
     else:
         credential.update(type="gcp_service_account_file")
         target = {"provider": "gcp", "project": args.project, "zone": args.zone, "instance": args.instance}
-    actions = ["start", "stop", "serial", "state"] if args.lifecycle else ["serial"]
+    actions = ["info", "serial"]
+    if args.lifecycle:
+        actions += ["start", "stop", "state"]
+    if args.usage:
+        actions += ["cpu_usage", "network_usage"]
     if args.restart:
         actions.append("reboot" if args.provider == "aws" else "reset")
     target.update(credential=credential, actions=actions)
@@ -123,6 +131,12 @@ def check_report(args, output):
     if steps:
         print("\n".join(steps))
     passed = PREFIX + "PASS" in steps
+    passed &= any(line.startswith(PREFIX + "info matches rc=0x0 ") for line in steps)
+    if args.usage:
+        for metric in ("cpu", "network"):
+            pattern = re.escape(PREFIX + metric + " usage matches rc=0x0 samples=") + r"(\d+)/\d+"
+            matches = [match for line in steps if (match := re.fullmatch(pattern, line))]
+            passed &= bool(matches) and (not args.require_usage_data or int(matches[0][1]) > 0)
     if args.lifecycle:
         passed &= all(any(line.startswith(PREFIX + step + " rc=0x0 status=0 ") for line in steps)
                       for step in ("start", "stop"))

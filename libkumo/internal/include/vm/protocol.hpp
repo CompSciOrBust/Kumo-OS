@@ -4,7 +4,7 @@
 
 namespace kumo::vm::wire {
 
-inline constexpr char ServiceName[] = "vm";
+inline constexpr char ServiceName[] = "vm:use";
 inline constexpr char ConfigService[] = "vm:cfg";
 enum class ConfigCommand : u32 {
     Add, AddPersistent, RemoveInstance, RemoveInstancePersistent,

@@ -16,7 +16,7 @@
         "permissions": "0x0000000000200000"
     },
     "service_host": [
-        "vm",
+        "vm:use",
         "vm:cfg"
     ],
     "service_access": [

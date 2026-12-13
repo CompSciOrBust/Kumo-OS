@@ -17,7 +17,7 @@
     },
     "service_host": [],
     "service_access": [
-        "vm",
+        "vm:use",
         "vm:cfg",
         "time:u"
     ],

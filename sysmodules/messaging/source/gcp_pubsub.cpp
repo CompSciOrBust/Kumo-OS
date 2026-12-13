@@ -1,3 +1,4 @@
+#include <kumo/cloud/pubsub_resource.hpp>
 #include "gcp_pubsub.hpp"
 #include "credentials.hpp"
 #include "platform.hpp"
@@ -86,19 +87,6 @@ bool GetAuthorization(const RequestCredential *identity, std::string &authorizat
     for (volatile char &byte : token)
         byte = 0;
     return valid;
-}
-
-std::string ResourceUrl(std::string_view resource, std::string_view action) {
-    std::string url = "https://pubsub.googleapis.com/v1/";
-    for (char ch : resource) {
-        // Escape a literal percent so the HTTP parser cannot decode it as a path separator.
-        if (ch == '%')
-            url += "%25";
-        else
-            url += ch;
-    }
-    url += action;
-    return url;
 }
 
 void ReportAccessDenied(long status, std::string_view body) {
@@ -195,7 +183,7 @@ HttpReply RequestGcp(const RequestCredential *identity, std::string_view resourc
     std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(list, &curl_slist_free_all);
     if (!curl_slist_append(list, "Content-Type: application/json"))
         return {};
-    return Perform(ResourceUrl(resource, action), &request, headers.get(), timeout_seconds);
+    return Perform(kumo::cloud::PubSubResourceUrl(resource, action), &request, headers.get(), timeout_seconds);
 }
 
 Status RequestStatus(const HttpReply &reply) {

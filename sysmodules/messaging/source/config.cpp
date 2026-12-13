@@ -1,5 +1,6 @@
 #include "config.hpp"
 #include <kumo/cloud/config_settings.hpp>
+#include <kumo/cloud/pubsub_resource.hpp>
 
 #include <rapidjson/document.h>
 
@@ -14,31 +15,6 @@ namespace {
 using namespace kumo::cloud;
 
 constexpr std::size_t MaxAliases = 64;
-
-bool ValidResource(std::string_view resource, std::string_view type) {
-    if (!resource.starts_with("projects/"))
-        return false;
-    resource.remove_prefix(sizeof("projects/") - 1);
-    const auto slash = resource.find('/');
-    if (slash == resource.npos || slash == 0 || slash > 63)
-        return false;
-    const auto project = resource.substr(0, slash);
-    if (!std::ranges::all_of(project, [](char ch) { return AsciiLowerOrDigit(ch) || ch == '-'; }))
-        return false;
-
-    resource.remove_prefix(slash + 1);
-    if (!resource.starts_with(type))
-        return false;
-    resource.remove_prefix(type.size());
-    if (resource.size() < 3 || resource.size() > 255 || resource.starts_with("goog"))
-        return false;
-    const auto is_letter = [](char ch) {
-        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-    };
-    return is_letter(resource.front()) && std::ranges::all_of(resource, [&](char ch) {
-        return is_letter(ch) || AsciiLowerOrDigit(ch) || std::string_view{"-_.~+%"}.contains(ch);
-    });
-}
 
 bool ValidPushPath(std::string_view path) {
     constexpr std::string_view prefix = "/api/v1/messaging/";
@@ -69,7 +45,7 @@ bool ParsePublisher(const Value &value, const CredentialMap &credentials, Publis
         out.topic = topic;
         return ResolveCredential(value, credentials, Cloud::Aws, out.credential, true);
     }
-    if (provider != "gcp" || !ValidResource(topic, "topics/"))
+    if (provider != "gcp" || !ValidPubSubResource(topic, "topics/"))
         return false;
     out.provider = Provider::Gcp;
     out.topic = topic;
@@ -88,7 +64,7 @@ bool ParseSubscription(const Value &value, const CredentialMap &credentials, Sub
     out.subscription = resource;
     if (mode == "pull" && !value.HasMember("push")) {
         if (!(aws ? ParseSqsQueue(resource, host, region)
-                  : provider == "gcp" && ValidResource(resource, "subscriptions/")))
+                  : provider == "gcp" && ValidPubSubResource(resource, "subscriptions/")))
             return false;
         out.provider = aws ? Provider::Aws : Provider::Gcp;
         out.mode = DeliveryMode::Pull;
@@ -105,7 +81,7 @@ bool ParseSubscription(const Value &value, const CredentialMap &credentials, Sub
         out.provider = Provider::AwsSns;
     } else {
         if (provider != "gcp" || value.HasMember("credential") ||
-            !ValidResource(resource, "subscriptions/") ||
+            !ValidPubSubResource(resource, "subscriptions/") ||
             !HasFields(push, {"path", "audience", "service_account_email"}))
             return false;
         const auto audience = AsString(push["audience"]);

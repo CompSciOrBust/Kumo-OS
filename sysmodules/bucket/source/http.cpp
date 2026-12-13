@@ -90,7 +90,7 @@ bool HttpPerform(const HttpRequest &request, HttpResponse &response) {
         curl_easy_setopt(curl, CURLOPT_SSL_SESSIONID_CACHE, 0L);
         curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, request.timeout_seconds);
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, Body);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &output);

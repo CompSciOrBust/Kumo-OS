@@ -9,6 +9,7 @@ struct HttpRequest {
     std::string url, method = "GET", body;
     std::vector<std::string> headers;
     std::size_t max_response = 1024 * 1024;
+    long timeout_seconds = 60;
 };
 
 struct HttpResponse {

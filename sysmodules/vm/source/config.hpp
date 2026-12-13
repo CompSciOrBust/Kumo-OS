@@ -6,7 +6,6 @@
 
 #include <kumo/mutex.hpp>
 #include <memory>
-#include <vector>
 
 namespace kumo::vm {
 
@@ -21,8 +20,7 @@ struct Target {
     cloud::Cloud provider;
     unsigned actions = 0;
     std::shared_ptr<Identity> identity;
+    cloud::CredentialConfig credential;
 };
-
-bool LoadConfig(std::vector<Target> &targets);
 
 } // namespace kumo::vm

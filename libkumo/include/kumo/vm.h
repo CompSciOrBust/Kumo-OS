@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-enum { VmMaxAliasBytes = 64, VmMaxSerialBytes = 1024 * 1024 };
+enum { VmMaxAliasBytes = 64, VmMaxSerialBytes = 1024 * 1024, VmMaxConfigBytes = 64 * 1024 };
 
 typedef enum {
     VmStart, VmStop, VmGetSerialOutput, VmReboot, VmReset, VmGetState
@@ -15,7 +15,8 @@ typedef enum {
 
 typedef enum {
     VmOk, VmPending, VmBusy, VmInvalidArgument, VmAccessDenied, VmNotFound,
-    VmUnavailable, VmProviderError, VmOutcomeUnknown, VmBufferTooSmall
+    VmUnavailable, VmProviderError, VmOutcomeUnknown, VmBufferTooSmall,
+    VmAlreadyExists, VmCredentialInUse
 } VmStatus;
 
 // Encodes a VM status as a Horizon Result. IPC errors are returned unchanged.
@@ -65,6 +66,11 @@ typedef struct VmProtocol {
 #endif
     u32 major, minor, actions, max_alias_bytes, max_serial_bytes;
 } VmProtocol;
+
+// Management calls require vm:cfg. JSON is UTF-8 without a terminator.
+Result vmConfigAdd(const char *json, size_t size, bool persistent);
+Result vmConfigRemoveInstance(const char *alias, bool persistent);
+Result vmConfigRemoveCredential(const char *alias, bool persistent);
 
 Result vmGetProtocol(VmProtocol *out);
 // Pass a zero-initialized or closed operation. Each handle can submit one request.

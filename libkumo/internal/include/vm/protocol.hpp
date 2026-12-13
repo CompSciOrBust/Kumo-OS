@@ -5,6 +5,11 @@
 namespace kumo::vm::wire {
 
 inline constexpr char ServiceName[] = "vm";
+inline constexpr char ConfigService[] = "vm:cfg";
+enum class ConfigCommand : u32 {
+    Add, AddPersistent, RemoveInstance, RemoveInstancePersistent,
+    RemoveCredential, RemoveCredentialPersistent
+};
 inline constexpr u32 Actions = (1u << (VmGetState + 1)) - 1;
 enum RootCommand : u32 { GetProtocol, OpenOperation };
 enum OperationCommand : u32 { Begin, GetEvent, GetResult, GetStateResult };

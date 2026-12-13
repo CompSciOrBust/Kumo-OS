@@ -110,6 +110,44 @@ bool WaitForNetworkTime() {
     return false;
 }
 
+bool CheckRuntimeConfig(bool persistent) {
+    constexpr char alias[] = "config-test";
+    constexpr char credential[] = "config-test-role";
+    constexpr char fragment[] = R"({
+        "credentials": {"config-test-role": {"type": "ec2_instance"}},
+        "instances": {"config-test": {"provider": "aws", "region": "us-east-1",
+            "instance_id": "i-0123456789abcdef0", "actions": ["state"], "credential": "config-test-role"}}
+    })";
+    constexpr char conflict[] = R"({
+        "instances": {"config-test": {"provider": "aws", "region": "us-east-1",
+            "instance_id": "i-0123456789abcdef0", "actions": ["stop"], "credential": "config-test-role"}}
+    })";
+
+    auto rc = vmConfigAdd(fragment, sizeof(fragment) - 1, persistent);
+    if (R_FAILED(rc)) {
+        Log("config add failed", rc, 0, 0);
+        return false;
+    }
+
+    kumo::vm::Operation retained;
+    const bool opened = R_SUCCEEDED(retained.Open(alias));
+    const bool repeated = R_SUCCEEDED(vmConfigAdd(fragment, sizeof(fragment) - 1, persistent));
+    const bool rejected = vmConfigAdd(conflict, sizeof(conflict) - 1, persistent) ==
+                          VM_RESULT_FROM_STATUS(VmAlreadyExists);
+    const bool in_use = vmConfigRemoveCredential(credential, persistent) ==
+                        VM_RESULT_FROM_STATUS(VmCredentialInUse);
+    const auto removed = vmConfigRemoveInstance(alias, persistent);
+    const auto removed_credential = vmConfigRemoveCredential(credential, persistent);
+    kumo::vm::Operation missing;
+    const bool hidden = missing.Open(alias) == VM_RESULT_FROM_STATUS(VmNotFound);
+    VmStatus status = VmPending;
+    const bool retained_target = opened && R_SUCCEEDED(retained.Begin(VmStop, status)) && status == VmAccessDenied;
+    const bool pass = repeated && rejected && in_use && R_SUCCEEDED(removed) &&
+                      R_SUCCEEDED(removed_credential) && hidden && retained_target;
+    Log(pass ? "config passed" : "config failed", removed, status, removed_credential);
+    return pass;
+}
+
 bool Run() {
     VmProtocol protocol{};
     const auto protocol_result = vmGetProtocol(&protocol);
@@ -119,7 +157,7 @@ bool Run() {
         return false;
     }
 
-    if (!WaitForNetworkTime())
+    if (!CheckRuntimeConfig(false) || !CheckRuntimeConfig(true) || !WaitForNetworkTime())
         return false;
 
     const auto start = kumo::vm::StartByAlias(Alias);

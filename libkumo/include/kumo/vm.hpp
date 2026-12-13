@@ -5,6 +5,16 @@
 
 namespace kumo::vm {
 
+inline Result ConfigAdd(const char *json, size_t size, bool persistent) {
+    return vmConfigAdd(json, size, persistent);
+}
+inline Result ConfigRemoveInstance(const char *alias, bool persistent) {
+    return vmConfigRemoveInstance(alias, persistent);
+}
+inline Result ConfigRemoveCredential(const char *alias, bool persistent) {
+    return vmConfigRemoveCredential(alias, persistent);
+}
+
 inline Result StartByAlias(const char *alias) { return vmStartByAlias(alias); }
 inline Result StopByAlias(const char *alias) { return vmStopByAlias(alias); }
 inline Result RebootByAlias(const char *alias) { return vmRebootByAlias(alias); }

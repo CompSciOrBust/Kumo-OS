@@ -1,4 +1,5 @@
 #include "provider.hpp"
+#include "registry.hpp"
 
 #include <curl/curl.h>
 #include <kumo/ipc/dispatch.hpp>
@@ -73,7 +74,7 @@ private:
 };
 
 struct Runtime {
-    std::vector<Target> targets;
+    Registry registry;
     std::atomic<unsigned> active{};
     Worker worker;
     Worker state_worker;
@@ -81,7 +82,7 @@ struct Runtime {
 
 class Operation final : public ServiceObject {
 public:
-    Operation(Runtime &runtime, const Target &target) : runtime_(runtime), target_(target) {}
+    Operation(Runtime &runtime, Target target) : runtime_(runtime), target_(std::move(target)) {}
 
     ~Operation() override {
         if (eventActive(&event_))
@@ -162,7 +163,7 @@ private:
     }
 
     Runtime &runtime_;
-    const Target &target_;
+    const Target target_;
     kumo::Mutex mutex_;
     Event event_{};
     bool submitted_ = false;
@@ -251,14 +252,14 @@ private:
         const std::string alias(reinterpret_cast<const char *>(input.GetPointer()), input.GetSize());
         if (!kumo::cloud::ValidAlias(alias))
             return VM_RESULT_FROM_STATUS(VmInvalidArgument);
-        const auto target = std::ranges::find(runtime_.targets, alias, &Target::alias);
-        if (target == runtime_.targets.end())
+        Target target;
+        if (!runtime_.registry.Find(alias, target))
             return VM_RESULT_FROM_STATUS(VmNotFound);
         if (runtime_.active.fetch_add(1) >= MaxOperations) {
             runtime_.active.fetch_sub(1);
             return VM_RESULT_FROM_STATUS(VmBusy);
         }
-        auto *operation = new (std::nothrow) Operation(runtime_, *target);
+        auto *operation = new (std::nothrow) Operation(runtime_, std::move(target));
         if (!operation) {
             runtime_.active.fetch_sub(1);
             return VM_RESULT_FROM_STATUS(VmBusy);
@@ -303,7 +304,7 @@ int main() {
         return Fail("[vm] could not initialize crypto\n");
 
     Runtime runtime;
-    if (!LoadConfig(runtime.targets))
+    if (!runtime.registry.Initialize())
         return Fail("[vm] invalid or unavailable configuration or credentials\n");
 
     if (R_FAILED(socketInitializeDefault()) || curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK ||
@@ -314,7 +315,10 @@ int main() {
     const ObjectServer::Service service{ServiceName, 8, &runtime, [](void *context) {
         return MakeObject<Root>(*static_cast<Runtime *>(context));
     }};
-    if (R_FAILED(server.Register(service)))
+    const ObjectServer::Service config{ConfigService, 1, &runtime.registry, [](void *context) {
+        return static_cast<Registry *>(context)->OpenConfigRoot();
+    }};
+    if (R_FAILED(server.Register(service)) || R_FAILED(server.Register(config)))
         return Fail("[vm] could not register service\n");
     return R_FAILED(server.RunConcurrent({2})) ? 1 : 0;
 }

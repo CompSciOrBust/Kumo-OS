@@ -16,7 +16,8 @@
         "permissions": "0x0000000000200000"
     },
     "service_host": [
-        "vm"
+        "vm",
+        "vm:cfg"
     ],
     "service_access": [
         "fsp-srv",

@@ -5,6 +5,39 @@ using namespace kumo::vm::wire;
 
 namespace {
 constexpr Result Invalid = VM_RESULT_FROM_STATUS(VmInvalidArgument);
+
+Result ConfigDispatch(ConfigCommand command, const char *input, size_t size) {
+    Service root{};
+    auto result = smGetService(&root, ConfigService);
+    if (R_SUCCEEDED(result)) {
+        result = serviceDispatch(&root, static_cast<u32>(command),
+                                 .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In},
+                                 .buffers = {{input, size}});
+        serviceClose(&root);
+    }
+    return result;
+}
+
+Result RemoveConfigAlias(ConfigCommand command, const char *alias) {
+    const auto size = alias ? strnlen(alias, VmMaxAliasBytes + 1) : 0;
+    return size && size <= VmMaxAliasBytes ? ConfigDispatch(command, alias, size) : Invalid;
+}
+} // namespace
+
+Result vmConfigAdd(const char *json, size_t size, bool persistent) {
+    if (!json || !size || size > VmMaxConfigBytes)
+        return Invalid;
+    return ConfigDispatch(persistent ? ConfigCommand::AddPersistent : ConfigCommand::Add, json, size);
+}
+
+Result vmConfigRemoveInstance(const char *alias, bool persistent) {
+    return RemoveConfigAlias(persistent ? ConfigCommand::RemoveInstancePersistent : ConfigCommand::RemoveInstance,
+                             alias);
+}
+
+Result vmConfigRemoveCredential(const char *alias, bool persistent) {
+    return RemoveConfigAlias(persistent ? ConfigCommand::RemoveCredentialPersistent : ConfigCommand::RemoveCredential,
+                             alias);
 }
 
 Result vmGetProtocol(VmProtocol *out) {

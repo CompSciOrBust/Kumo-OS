@@ -18,6 +18,7 @@
     "service_host": [],
     "service_access": [
         "vm",
+        "vm:cfg",
         "time:u"
     ],
     "kernel_capabilities": [

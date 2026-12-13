@@ -17,6 +17,7 @@ typedef enum {
     ProvisionRejected,
     ProvisionOutcomeUnknown,
     ProvisionDestroyed,
+    ProvisionPending,
 } ProvisionStatus;
 
 typedef enum {
@@ -144,6 +145,30 @@ Result provisionDestroy(const ProvisionRequestId *id, const ProvisionDestroySpec
                         ProvisionDestroyResult *out);
 Result provisionGetDestroyResult(const ProvisionRequestId *id, ProvisionDestroyResult *out);
 Result provisionAcknowledgeDestroyResult(const ProvisionRequestId *id);
+
+typedef struct {
+    u32 provider;
+    char region[32];  // EC2 region
+    char account[24]; // EC2 account
+    char project[64]; // GCE project
+    char zone[32];    // GCE zone
+    char instance[64]; // EC2 instance ID or GCE instance name
+    char numeric_id[24]; // GCE incarnation ID
+} ProvisionVmRef;
+
+typedef struct {
+    u32 status;
+    u32 http_status;
+    ProvisionVmRef vm;
+} ProvisionVmResult;
+
+// Submit one VM operation with a fresh, nonzero UUID. IDs are shared across create and terminate.
+// A successful IPC submit journals the request. Poll/wait for the operation status separately.
+Result provisionCreateVm(const ProvisionRequestId *id, const char *template_alias);
+Result provisionTerminateVm(const ProvisionRequestId *id, const ProvisionVmRef *vm);
+Result provisionGetVmResult(const ProvisionRequestId *id, ProvisionVmResult *out);
+Result provisionWaitVmResult(const ProvisionRequestId *id, u64 timeout_ns, ProvisionVmResult *out);
+Result provisionAcknowledgeVmResult(const ProvisionRequestId *id);
 
 #ifdef __cplusplus
 }

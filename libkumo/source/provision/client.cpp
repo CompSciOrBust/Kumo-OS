@@ -1,5 +1,8 @@
 #include <provision/protocol.hpp>
 
+#include <algorithm>
+#include <cstring>
+
 using namespace kumo::provision::wire;
 
 namespace {
@@ -97,4 +100,55 @@ Result provisionGetDestroyResult(const ProvisionRequestId *id, ProvisionDestroyR
 
 Result provisionAcknowledgeDestroyResult(const ProvisionRequestId *id) {
     return Acknowledge(AcknowledgeDestroyResult, id);
+}
+
+namespace {
+template <typename In>
+Result SubmitVm(Command command, const In &input) {
+    Service service{};
+    Result rc = smGetService(&service, ServiceName);
+    if (R_SUCCEEDED(rc)) {
+        rc = serviceDispatch(&service, command,
+                             .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In},
+                             .buffers = {{&input, sizeof(input)}});
+        serviceClose(&service);
+    }
+    return rc;
+}
+}
+
+Result provisionCreateVm(const ProvisionRequestId *id, const char *template_alias) {
+    if (!id || !template_alias)
+        return Invalid;
+    VmLaunchRequest request{*id, {}};
+    const auto size = strnlen(template_alias, sizeof(request.spec.alias));
+    if (!size || size == sizeof(request.spec.alias))
+        return Invalid;
+    std::memcpy(request.spec.alias, template_alias, size);
+    return SubmitVm(CreateVm, request);
+}
+
+Result provisionTerminateVm(const ProvisionRequestId *id, const ProvisionVmRef *vm) {
+    return id && vm ? SubmitVm(TerminateVm, VmTerminateRequest{*id, *vm}) : Invalid;
+}
+
+Result provisionGetVmResult(const ProvisionRequestId *id, ProvisionVmResult *out) {
+    return id && out ? RequestWithResult(GetVmResult, *id, *out) : Invalid;
+}
+
+Result provisionWaitVmResult(const ProvisionRequestId *id, u64 timeout_ns, ProvisionVmResult *out) {
+    const auto start = armGetSystemTick();
+    for (;;) {
+        const auto rc = provisionGetVmResult(id, out);
+        if (R_FAILED(rc) || out->status != ProvisionPending)
+            return rc;
+        const auto elapsed = armTicksToNs(armGetSystemTick() - start);
+        if (elapsed >= timeout_ns)
+            return KERNELRESULT(TimedOut);
+        svcSleepThread(std::min<u64>(timeout_ns - elapsed, 250'000'000));
+    }
+}
+
+Result provisionAcknowledgeVmResult(const ProvisionRequestId *id) {
+    return Acknowledge(AcknowledgeVmResult, id);
 }

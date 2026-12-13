@@ -1,4 +1,6 @@
 #include "provider.hpp"
+#include "journal_file.hpp"
+#include "vm_jobs.hpp"
 
 #include <curl/curl.h>
 #include <kumo/ipc/dispatch.hpp>
@@ -95,28 +97,6 @@ struct DestroyRecord {
     static auto &Reference(Reply &reply) { return reply.target; }
 };
 
-enum class ReadStatus { Present, Missing, Error };
-
-template <typename T>
-ReadStatus Read(const std::string &path, T &record) {
-    auto *file = std::fopen(path.c_str(), "rb");
-    if (!file)
-        return errno == ENOENT ? ReadStatus::Missing : ReadStatus::Error;
-    const bool valid = std::fread(&record, 1, sizeof(record), file) == sizeof(record) &&
-                       std::fgetc(file) == EOF && std::feof(file) && !std::ferror(file);
-    return std::fclose(file) == 0 && valid ? ReadStatus::Present : ReadStatus::Error;
-}
-
-template <typename T>
-bool Save(const std::string &path, const T &record) {
-    auto *file = std::fopen(Stage, "wb");
-    if (!file)
-        return false;
-    const bool written = std::fwrite(&record, 1, sizeof(record), file) == sizeof(record);
-    return std::fclose(file) == 0 && written && R_SUCCEEDED(fsdevCommitDevice("system")) &&
-           std::rename(Stage, path.c_str()) == 0 && R_SUCCEEDED(fsdevCommitDevice("system"));
-}
-
 bool ValidId(const ProvisionRequestId &id) {
     return std::ranges::any_of(id.bytes, [](u8 byte) { return byte != 0; });
 }
@@ -139,7 +119,9 @@ public:
 
 class Journal {
 public:
-    explicit Journal(const Config &config) : config_(config) {}
+    explicit Journal(const Config &config) : vm(config), config_(config) {}
+
+    VmJobs vm;
 
     template <typename Record>
     Result Run(const ProvisionRequestId &id, const typename Record::Spec &spec, typename Record::Reply &out) {
@@ -167,12 +149,12 @@ public:
         if (!Prepare(spec, operation, config_, id))
             return PROVISION_RESULT(ProvisionUnavailable);
         intent = {spec, operation.reference};
-        if (!Save(path + ".intent", intent))
+        if (!Save(path + ".intent", intent, Stage))
             return PROVISION_RESULT(ProvisionStorageError);
         out = Execute(operation);
         if (out.status == ProvisionOutcomeUnknown)
             Record::Reference(out) = intent.candidate;
-        if (!Save(path + ".result", out))
+        if (!Save(path + ".result", out, Stage))
             return PROVISION_RESULT(ProvisionStorageError);
         return 0;
     }
@@ -247,6 +229,16 @@ Result WithResult(Journal &journal, Arguments<1, 1> &args) {
     return rc;
 }
 
+template <typename In, auto Handle>
+Result SubmitVm(VmJobs &jobs, Arguments<1, 0> &args) {
+    const auto input = args.In(0);
+    if (!input.GetPointer() || input.GetSize() != sizeof(In))
+        return PROVISION_RESULT(ProvisionInvalidArgument);
+    In request{};
+    std::memcpy(&request, reinterpret_cast<const void *>(input.GetPointer()), sizeof(request));
+    return (jobs.*Handle)(request.id, request.spec);
+}
+
 class Root final : public ServiceObject {
 public:
     explicit Root(Journal &journal) : journal_(journal) {}
@@ -306,6 +298,25 @@ bool Root::Dispatch(ConcurrentRequest &request, ConcurrentReply &reply) {
         RunCommand<DestroyRecord>(DestroyResource),
         GetCommand<DestroyRecord>(GetDestroyResult),
         AcknowledgeCommand<DestroyRecord>(AcknowledgeDestroyResult),
+        MakeCommand<Root, NoData, NoData, 1, 0,
+            [](Root &self, const NoData &, NoData &, Arguments<1, 0> &args) -> Result {
+                return SubmitVm<VmLaunchRequest, &VmJobs::Launch>(self.journal_.vm, args);
+            }>(CreateVm, Mapped),
+        MakeCommand<Root, NoData, NoData, 1, 0,
+            [](Root &self, const NoData &, NoData &, Arguments<1, 0> &args) -> Result {
+                return SubmitVm<VmTerminateRequest, &VmJobs::Terminate>(self.journal_.vm, args);
+            }>(TerminateVm, Mapped),
+        MakeCommand<Root, NoData, NoData, 1, 1,
+            [](Root &self, const NoData &, NoData &, Arguments<1, 1> &args) -> Result {
+                return WithResult<ProvisionRequestId, ProvisionVmResult,
+                    [](Journal &journal, const ProvisionRequestId &id, ProvisionVmResult &out) {
+                        return journal.vm.Get(id, out);
+                    }>(self.journal_, args);
+            }>(GetVmResult, Mapped),
+        MakeCommand<Root, AcknowledgeRequest, NoData, 0, 0,
+            [](Root &self, const AcknowledgeRequest &ack, NoData &, Arguments<0, 0> &) -> Result {
+                return self.journal_.vm.Acknowledge(ack.id);
+            }>(AcknowledgeVmResult),
     });
     return commands.Dispatch(this, request, reply);
 }
@@ -343,6 +354,8 @@ int main() {
     if (!LoadConfig(config))
         return Fail("[provision] invalid or unavailable credential configuration\n");
     Journal journal(config);
+    if (!journal.vm.Start())
+        return Fail("[provision] could not start VM recovery worker\n");
     ObjectServer server({16, 16, 16});
     if (R_FAILED(server.Register({ServiceName, 8, &journal, [](void *context) {
             return MakeObject<Root>(*static_cast<Journal *>(context));

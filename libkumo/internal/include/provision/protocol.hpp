@@ -10,6 +10,7 @@ enum Command : u32 {
     CreatePubSubTopic, GetPubSubTopicResult, AcknowledgePubSubTopicResult,
     CreatePubSubPullSubscription, GetPubSubPullSubscriptionResult, AcknowledgePubSubPullSubscriptionResult,
     DestroyResource, GetDestroyResult, AcknowledgeDestroyResult,
+    CreateVm, TerminateVm, GetVmResult, AcknowledgeVmResult,
 };
 
 template <typename Spec>
@@ -22,6 +23,13 @@ using CreateRequest = CreateResourceRequest<ProvisionBucketSpec>;
 using CreateQueueRequest = CreateResourceRequest<ProvisionSqsQueueSpec>;
 using CreateTopicRequest = CreateResourceRequest<ProvisionPubSubTopicSpec>;
 using CreatePullSubscriptionRequest = CreateResourceRequest<ProvisionPubSubPullSubscriptionSpec>;
+
+struct VmLaunchSpec { char alias[65]; };
+using VmLaunchRequest = CreateResourceRequest<VmLaunchSpec>;
+using VmTerminateRequest = CreateResourceRequest<ProvisionVmRef>;
+static_assert(sizeof(VmLaunchRequest) == 81);
+static_assert(sizeof(VmTerminateRequest) == 260);
+static_assert(sizeof(ProvisionVmResult) == 252);
 
 struct AcknowledgeRequest {
     static constexpr size_t WireBytes = 16;

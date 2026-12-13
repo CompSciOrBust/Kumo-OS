@@ -2,6 +2,7 @@
 """Exercise provisioning IPC and its persistent journal without cloud credentials."""
 
 import argparse
+import json
 import os
 import re
 from pathlib import Path
@@ -54,6 +55,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--firmware", type=Path, default=os.environ.get("OVMF"), required="OVMF" not in os.environ)
     args = parser.parse_args()
+    run("make", "-C", "sysmodules/vm")
     run("make", "-C", "sysmodules/tests/provision_test_svc")
     run("make", "-C", "sysmodules/tests/provision_test")
     with tempfile.TemporaryDirectory(prefix="hz-provision-test-") as directory:
@@ -68,12 +70,41 @@ def main():
         (stage / "credentials/aws").write_text(
             "[default]\naws_access_key_id=FAKE1234\naws_secret_access_key=test-only\n"
         )
-        (stage / "provision/config.json").write_text(
-            '{"version":1,"providers":{"aws":{"credential":'
-            '{"type":"aws_credentials_file","path":"system:/credentials/aws"}}}}'
+        key = subprocess.check_output(
+            ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],
+            text=True, stderr=subprocess.DEVNULL,
         )
+        (stage / "credentials/google.json").write_text(json.dumps({
+            "type": "service_account", "private_key_id": "test",
+            "client_email": "test@example.invalid", "private_key": key,
+        }))
+        (stage / "vm").mkdir()
+        (stage / "vm/config.json").write_text('{"version":1,"instances":{}}')
+        (stage / "provision/config.json").write_text(json.dumps({
+            "version": 1,
+            "providers": {
+                "aws": {"credential": {"type": "aws_credentials_file", "path": "system:/credentials/aws"}},
+                "gcp": {"credential": {
+                    "type": "gcp_service_account_file", "path": "system:/credentials/google.json",
+                }},
+            },
+            "vm_templates": {
+                "worker-aws": {
+                    "provider": "aws", "account": "123456789012", "region": "eu-west-2",
+                    "launch_template_id": "lt-12345678901234567", "launch_template_version": "7",
+                },
+                "worker-gcp": {
+                    "provider": "gcp", "project": "example-project", "zone": "europe-west2-a",
+                    "instance_template": "projects/example-project/global/instanceTemplates/worker-v7",
+                },
+            },
+        }))
         run(sys.executable, "scripts/hzdisk.py", "put", str(image), "SYSTEM", str(stage), "/")
         boot(image, args.firmware, "CREATE")
+        recovery = root / "recovery"
+        recovery.mkdir()
+        (recovery / "vm-recovery-enabled").touch()
+        run(sys.executable, "scripts/hzdisk.py", "put", str(image), "SYSTEM", str(recovery), "/")
         boot(image, args.firmware, "RECOVER")
 
 

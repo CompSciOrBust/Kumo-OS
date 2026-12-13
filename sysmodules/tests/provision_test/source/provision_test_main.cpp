@@ -1,4 +1,5 @@
 #include <kumo/provision.h>
+#include <kumo/vm.h>
 
 #include <cstdio>
 #include <cstring>
@@ -75,6 +76,75 @@ void CheckAddressValidation() {
     Check(provisionDestroy(&Absent, &wrong, &result) == PROVISION_RESULT(ProvisionInvalidArgument),
           "queue URL accepted with a mismatched account");
 }
+void CheckVm(u8 launch_number, u8 terminate_number, const char *alias, u32 provider, bool recover) {
+    const ProvisionRequestId launch{{launch_number}}, terminate{{terminate_number}};
+    ProvisionVmResult vm{};
+    if (!recover) {
+        Check(R_SUCCEEDED(provisionCreateVm(&launch, alias)), "VM submission failed");
+        Check(provisionCreateVm(&launch, "different-template") == PROVISION_RESULT(ProvisionRequestMismatch),
+              "VM request ID accepted different template");
+        Check(R_SUCCEEDED(provisionCreateVm(&launch, alias)), "VM submission retry failed");
+    }
+    const auto rc = recover ? provisionGetVmResult(&launch, &vm)
+                            : provisionWaitVmResult(&launch, 20'000'000'000ULL, &vm);
+    Check(R_SUCCEEDED(rc) && vm.status == ProvisionCreated && vm.vm.provider == provider, "VM launch failed");
+    if (R_FAILED(rc) || vm.status != ProvisionCreated)
+        return;
+    if (!recover && provider == ProvisionAws) {
+        char cfg[512];
+        int size = std::snprintf(cfg, sizeof(cfg),
+            "{\"instances\":{\"worker\":{\"provider\":\"aws\",\"region\":\"%s\","
+            "\"instance_id\":\"%s\",\"actions\":[\"state\"]}}}", vm.vm.region, vm.vm.instance);
+        Check(size > 0 && size < static_cast<int>(sizeof(cfg)) && R_SUCCEEDED(vmConfigAdd(cfg, size, true)),
+              "could not register the provisioned VM alias");
+        VmOperation op{};
+        Check(R_SUCCEEDED(vmOpenOperation("worker", &op)), "could not open the registered VM alias");
+        vmCloseOperation(&op);
+        Check(R_SUCCEEDED(vmConfigRemoveInstance("worker", true)), "could not remove the VM alias");
+    }
+    if (!recover && provider == ProvisionGcp) {
+        auto stale = vm.vm;
+        std::strcpy(stale.numeric_id, "987654321");
+        const ProvisionRequestId wrong{{9}};
+        ProvisionVmResult outcome{};
+        Check(R_SUCCEEDED(provisionTerminateVm(&wrong, &stale)) &&
+              R_SUCCEEDED(provisionWaitVmResult(&wrong, 20'000'000'000ULL, &outcome)) &&
+              outcome.status == ProvisionConflict, "GCE replacement was not rejected");
+    }
+    if (!recover)
+        Check(R_SUCCEEDED(provisionTerminateVm(&terminate, &vm.vm)), "VM terminate submission failed");
+    ProvisionVmResult deleted{};
+    const auto wait = recover ? provisionGetVmResult(&terminate, &deleted)
+                              : provisionWaitVmResult(&terminate, 20'000'000'000ULL, &deleted);
+    Check(R_SUCCEEDED(wait) && deleted.status == ProvisionDestroyed &&
+          std::memcmp(&vm.vm, &deleted.vm, sizeof(vm.vm)) == 0, "VM termination failed");
+    if (recover) {
+        Check(R_SUCCEEDED(provisionAcknowledgeVmResult(&launch)) &&
+              provisionGetVmResult(&launch, &vm) == PROVISION_RESULT(ProvisionNotFound),
+              "VM result acknowledgement failed");
+    }
+}
+
+void CheckPendingRecovery(bool recover) {
+    const ProvisionRequestId id{{11}};
+    ProvisionVmResult result{};
+    if (recover) {
+        Check(R_SUCCEEDED(provisionWaitVmResult(&id, 20'000'000'000ULL, &result)) &&
+              result.status == ProvisionCreated && std::strcmp(result.vm.numeric_id, "2468") == 0,
+              "pending GCE operation did not resume after reboot");
+        return;
+    }
+    Check(R_SUCCEEDED(provisionCreateVm(&id, "worker-gcp")), "could not submit recovery fixture");
+    for (int attempt = 0; attempt < 40; ++attempt) {
+        if (R_FAILED(provisionGetVmResult(&id, &result)) || result.status != ProvisionPending)
+            break;
+        if (std::strcmp(result.vm.numeric_id, "2468") == 0)
+            return;
+        svcSleepThread(250'000'000);
+    }
+    Check(false, "GCE checkpoint was not persisted");
+}
+
 }
 
 int main() {
@@ -92,6 +162,8 @@ int main() {
           "request ID accepted changed parameters");
     CheckDelete(Deleted, 200, recover);
     CheckDelete(Absent, 400, recover);
+    CheckVm(6, 7, "worker-aws", ProvisionAws, recover);
+    CheckVm(8, 10, "worker-gcp", ProvisionGcp, recover);
 
     if (recover) {
         ProvisionDestroyResult destroyed{};
@@ -102,6 +174,8 @@ int main() {
               provisionGetDestroyResult(&Deleted, &destroyed) == PROVISION_RESULT(ProvisionNotFound),
               "destroy acknowledgement failed");
     }
+
+    CheckPendingRecovery(recover);
 
     char line[100];
     const int size = std::snprintf(line, sizeof(line), "[provision_test] %s failures=%u\n",

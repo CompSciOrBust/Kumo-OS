@@ -1,4 +1,5 @@
 #include "provider.hpp"
+#include "provider_auth.hpp"
 
 #include <cloud_metadata/client.hpp>
 #include <kumo/cloud/aws_query_signing.hpp>
@@ -9,9 +10,10 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <mutex>
 
 namespace kumo::provision {
-namespace {
+namespace detail {
 using namespace kumo::cloud;
 
 template <size_t Size>
@@ -195,6 +197,7 @@ bool ExchangeGoogleToken(const std::string &form, std::string &out) {
 
 bool GoogleIdentity(const Config &config, std::string &token) {
     if (config.google) {
+        const std::scoped_lock lock(config.google_mutex);
         u64 wall = 0;
         const auto elapsed = armTicksToNs(armGetSystemTick()) / 1'000'000'000;
         return R_SUCCEEDED(timeGetCurrentTime(TimeType_NetworkSystemClock, &wall)) &&
@@ -234,6 +237,9 @@ bool PrepareGcp(const ProvisionBucketSpec &spec, BucketCreate &create, const Con
     return true;
 }
 }
+
+using namespace detail;
+using namespace kumo::cloud;
 
 BucketCreate::~BucketCreate() {
     for (auto &header : request.headers)

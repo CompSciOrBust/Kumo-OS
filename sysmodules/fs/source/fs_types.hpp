@@ -161,6 +161,33 @@ struct SaveDataAttribute {
 static_assert(sizeof(SaveDataAttribute) == 0x40);
 static_assert(std::is_trivially_destructible<SaveDataAttribute>::value);
 
+struct SaveDataInfo {
+    u64 id;
+    SaveDataSpaceId space;
+    SaveDataType type;
+    u8 padding[6];
+    UserId user_id;
+    SystemSaveDataId system_save_data_id;
+    ncm::ProgramId program_id;
+    s64 size;
+    u16 index;
+    SaveDataRank rank;
+    u8 reserved[0x25];
+};
+static_assert(sizeof(SaveDataInfo) == 0x60);
+
+struct SaveDataFilter {
+    u8 by_program_id;
+    u8 by_type;
+    u8 by_user;
+    u8 by_system_id;
+    u8 by_index;
+    SaveDataRank rank;
+    u8 padding[2];
+    SaveDataAttribute attribute;
+};
+static_assert(sizeof(SaveDataFilter) == 0x48);
+
 struct SaveDataExtraData {
     SaveDataAttribute attr;
     u64 owner_id;

@@ -3,6 +3,8 @@
 #include "fs_save_filesystem.hpp"
 #include "../fat/fs_fat_volumes.hpp"
 #include "../partition/fs_partitions.hpp"
+#include <algorithm>
+#include <tuple>
 
 namespace kumo::horizon::hzfs::savedata {
 
@@ -63,23 +65,19 @@ namespace kumo::horizon::hzfs::savedata {
             KUMO_SUCCEED();
         }
 
-        /* Keep the original ID-based path for system saves. */
-        void MakeSavePath(char *dst, size_t dst_size, fs::SaveDataSpaceId space, const fs::SaveDataAttribute &attribute, const char *leaf = nullptr) {
-            int len;
-            if (attribute.type != fs::SaveDataType::System) {
-                len = std::snprintf(dst, dst_size, "%s/app_%02x_%02x_%016" PRIx64 "_%016" PRIx64 "%016" PRIx64 "_%02x_%04x",
+        void MakeSavePath(char *dst, size_t dst_size, fs::SaveDataSpaceId space,
+                          const fs::SaveDataAttribute &attribute, const char *leaf = nullptr) {
+            const bool system = attribute.type == fs::SaveDataType::System;
+            const u64 owner_key = system ? attribute.system_save_data_id : attribute.program_id.value;
+            int len = std::snprintf(dst, dst_size, "%s/%02x_%02x_%016" PRIx64 "_%016" PRIx64 "%016" PRIx64 "_%02x_%04x",
                                     SaveDirectory, static_cast<unsigned>(space), static_cast<unsigned>(attribute.type),
-                                    attribute.program_id.value, attribute.user_id.data[1], attribute.user_id.data[0],
+                                    owner_key, attribute.user_id.data[1], attribute.user_id.data[0],
                                     static_cast<unsigned>(attribute.rank), static_cast<unsigned>(attribute.index));
-            } else if (attribute.user_id == fs::InvalidUserId) {
-                len = std::snprintf(dst, dst_size, "%s/%016" PRIx64, SaveDirectory, attribute.system_save_data_id);
-            } else {
-                len = std::snprintf(dst, dst_size, "%s/%016" PRIx64 "_%016" PRIx64 "%016" PRIx64, SaveDirectory, attribute.system_save_data_id, attribute.user_id.data[1], attribute.user_id.data[0]);
-            }
+            KUMO_ASSERT(len > 0 && static_cast<size_t>(len) < dst_size);
             if (leaf != nullptr) {
                 len += std::snprintf(dst + len, dst_size - len, "/%s", leaf);
+                KUMO_ASSERT(static_cast<size_t>(len) < dst_size);
             }
-            KUMO_ASSERT(len > 0 && static_cast<size_t>(len) < dst_size);
         }
 
         Result MakePath(fs::Path *out, const char *path) {
@@ -87,10 +85,7 @@ namespace kumo::horizon::hzfs::savedata {
         }
 
         /* A save data exists once its extra data has been written, which is the last step of creating it. */
-        Result ReadExtraDataImpl(fs::SaveDataExtraData *out, fs::fsa::IFileSystem *volume_fs, fs::SaveDataSpaceId space, const fs::SaveDataAttribute &attribute) {
-            char path[SavePathLengthMax];
-            MakeSavePath(path, sizeof(path), space, attribute, ExtraDataName);
-
+        Result ReadExtraDataFile(fs::SaveDataExtraData *out, fs::fsa::IFileSystem *volume_fs, const char *path) {
             fs::Path fs_path;
             KUMO_TRY(MakePath(std::addressof(fs_path), path));
 
@@ -101,6 +96,99 @@ namespace kumo::horizon::hzfs::savedata {
             KUMO_TRY(file->Read(std::addressof(read), 0, out, sizeof(*out), fs::ReadOption()));
             KUMO_UNLESS(read == sizeof(*out), fs::ResultTargetNotFound());
             KUMO_SUCCEED();
+        }
+
+        Result ReadExtraDataImpl(fs::SaveDataExtraData *out, fs::fsa::IFileSystem *volume_fs,
+                                 fs::SaveDataSpaceId space, const fs::SaveDataAttribute &attribute) {
+            char path[SavePathLengthMax];
+            MakeSavePath(path, sizeof(path), space, attribute, ExtraDataName);
+            return ReadExtraDataFile(out, volume_fs, path);
+        }
+
+        bool MatchesFilter(const fs::SaveDataAttribute &attribute, const fs::SaveDataFilter &filter) {
+            const auto &key = filter.attribute;
+            return attribute.rank == filter.rank &&
+                   (!filter.by_program_id || attribute.program_id.value == key.program_id.value) &&
+                   (!filter.by_type || attribute.type == key.type) &&
+                   (!filter.by_user || attribute.user_id == key.user_id) &&
+                   (!filter.by_system_id || attribute.system_save_data_id == key.system_save_data_id) &&
+                   (!filter.by_index || attribute.index == key.index);
+        }
+
+        u64 ApplicationSaveId(std::string_view path) {
+            /* FNV-1a over the canonical storage key, with the system-save bit clear. */
+            u64 hash = 14695981039346656037ull;
+            for (unsigned char byte : path)
+                hash = (hash ^ byte) * 1099511628211ull;
+            return std::max<u64>(1, hash & (UINT64_MAX >> 1));
+        }
+
+        Result ListSpace(std::vector<fs::SaveDataInfo> &out, fs::SaveDataSpaceId space,
+                         const fs::SaveDataFilter *filter, bool all_spaces) {
+            fat::Volume volume;
+            const Result volume_result = GetVolume(&volume, space);
+            if (all_spaces && volume_result == fs::ResultSdCardNotPresent())
+                return 0;
+            KUMO_TRY(volume_result);
+
+            std::shared_ptr<fs::fsa::IFileSystem> volume_fs;
+            const Result open = fat::OpenVolume(&volume_fs, volume);
+            const bool optional_sd = volume == fat::Volume_SdCard && open == fs::ResultFatFileSystemCorrupted();
+            if (all_spaces && (open == fs::ResultPartitionNotFound() || optional_sd))
+                return 0;
+            KUMO_TRY(open);
+
+            fs::Path root;
+            KUMO_TRY(MakePath(&root, SaveDirectory));
+            std::unique_ptr<fs::fsa::IDirectory> directory;
+            const Result opened = volume_fs->OpenDirectory(&directory, root,
+                                                            fs::OpenDirectoryMode_Directory | fs::OpenDirectoryMode_NotRequireFileSize);
+            if (opened == fs::ResultPathNotFound())
+                return 0;
+            KUMO_TRY(opened);
+
+            fs::DirectoryEntry entry;
+            fs::SaveDataExtraData extra;
+            for (;;) {
+                s64 count;
+                KUMO_TRY(directory->Read(&count, &entry, 1));
+                if (count == 0)
+                    return 0;
+
+                char path[SavePathLengthMax];
+                const int length = std::snprintf(path, sizeof(path), "%s/%s/%s",
+                                                 SaveDirectory, entry.name, ExtraDataName);
+                if (length < 0 || static_cast<size_t>(length) >= sizeof(path))
+                    continue;
+
+                const Result read = ReadExtraDataFile(&extra, volume_fs.get(), path);
+                if (read == fs::ResultTargetNotFound())
+                    continue;
+                KUMO_TRY(read);
+
+                const auto &attribute = extra.attr;
+                const bool system = attribute.type == fs::SaveDataType::System;
+                const Result valid = system ? CheckAttribute(attribute) : CheckApplicationAttribute(attribute);
+                if (R_FAILED(valid) || (filter && !MatchesFilter(attribute, *filter)))
+                    continue;
+
+                char expected[SavePathLengthMax];
+                MakeSavePath(expected, sizeof(expected), space, attribute, ExtraDataName);
+                if (strcasecmp(path, expected) != 0)
+                    continue;
+
+                out.push_back({
+                    .id = system ? attribute.system_save_data_id : ApplicationSaveId(expected),
+                    .space = space,
+                    .type = attribute.type,
+                    .user_id = attribute.user_id,
+                    .system_save_data_id = attribute.system_save_data_id,
+                    .program_id = attribute.program_id,
+                    .size = extra.available_size,
+                    .index = attribute.index,
+                    .rank = attribute.rank,
+                });
+            }
         }
 
         Result WriteExtraDataImpl(fs::fsa::IFileSystem *volume_fs, fs::SaveDataSpaceId space, const fs::SaveDataAttribute &attribute, const fs::SaveDataExtraData &extra_data,
@@ -275,8 +363,32 @@ namespace kumo::horizon::hzfs::savedata {
         KUMO_SUCCEED();
     }
 
+    Result ListSaveData(std::vector<fs::SaveDataInfo> &out, std::optional<fs::SaveDataSpaceId> space,
+                        const fs::SaveDataFilter *filter) {
+        std::scoped_lock lock(g_mutex);
+        try {
+            if (space) {
+                KUMO_TRY(ListSpace(out, *space, filter, false));
+            } else {
+                constexpr fs::SaveDataSpaceId spaces[] = {
+                    fs::SaveDataSpaceId::System, fs::SaveDataSpaceId::User, fs::SaveDataSpaceId::SafeMode,
+                    fs::SaveDataSpaceId::ProperSystem, fs::SaveDataSpaceId::SdSystem, fs::SaveDataSpaceId::SdUser,
+                };
+                for (const auto id : spaces)
+                    KUMO_TRY(ListSpace(out, id, filter, true));
+            }
+            std::sort(out.begin(), out.end(), [](const auto &lhs, const auto &rhs) {
+                return std::tie(lhs.id, lhs.space, lhs.user_id.data[1], lhs.user_id.data[0]) <
+                       std::tie(rhs.id, rhs.space, rhs.user_id.data[1], rhs.user_id.data[0]);
+            });
+            return 0;
+        } catch (const std::bad_alloc &) {
+            return fs::ResultAllocationMemoryFailed();
+        }
+    }
+
     Result ReadExtraData(fs::SaveDataExtraData *out, fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute) {
-        KUMO_TRY(CheckAttribute(attribute));
+        KUMO_TRY(attribute.type == fs::SaveDataType::System ? CheckAttribute(attribute) : CheckApplicationAttribute(attribute));
 
         fat::Volume volume;
         KUMO_TRY(GetVolume(std::addressof(volume), space_id));

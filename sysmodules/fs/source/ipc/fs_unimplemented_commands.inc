@@ -13,15 +13,10 @@ constexpr UnimplementedCommand UnimplementedProxyCommands[] = {
     {34, MAKEHOSVERSION(5, 0, 0), UINT32_MAX}, // GetCacheStorageSize
     {35, MAKEHOSVERSION(6, 0, 0), UINT32_MAX}, // CreateSaveDataFileSystemWithHashSalt
     {36, MAKEHOSVERSION(9, 0, 0), UINT32_MAX}, // OpenHostFileSystemWithOption
-    {60, 0, UINT32_MAX}, // OpenSaveDataInfoReader
-    {61, 0, UINT32_MAX}, // OpenSaveDataInfoReaderBySaveDataSpaceId
     {62, MAKEHOSVERSION(5, 0, 0), UINT32_MAX}, // OpenSaveDataInfoReaderOnlyCacheStorage
     {64, MAKEHOSVERSION(5, 0, 0), UINT32_MAX}, // OpenSaveDataInternalStorageFileSystem
     {65, MAKEHOSVERSION(5, 0, 0), UINT32_MAX}, // UpdateSaveDataMacForDebug
     {66, MAKEHOSVERSION(5, 0, 0), UINT32_MAX}, // WriteSaveDataFileSystemExtraDataWithMask
-    {67, MAKEHOSVERSION(6, 0, 0), UINT32_MAX}, // FindSaveDataWithFilter
-    {68, MAKEHOSVERSION(6, 0, 0), UINT32_MAX}, // OpenSaveDataInfoReaderWithFilter
-    {69, MAKEHOSVERSION(8, 0, 0), UINT32_MAX}, // ReadSaveDataFileSystemExtraDataBySaveDataAttribute
     {70, MAKEHOSVERSION(8, 0, 0), UINT32_MAX}, // WriteSaveDataFileSystemExtraDataWithMaskBySaveDataAttribute
     {71, MAKEHOSVERSION(10, 0, 0), UINT32_MAX}, // ReadSaveDataFileSystemExtraDataWithMaskBySaveDataAttribute
     {80, 0, UINT32_MAX}, // OpenSaveDataMetaFile

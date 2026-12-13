@@ -83,12 +83,33 @@ void TestCode() {
     if (R_SUCCEEDED(rc)) { size_t size = 0; rc = Read(&code, "/main", &size); fsFsClose(&code); }
     Check("damaged NCA fails hash verification", R_FAILED(rc), rc);
 }
+void CheckSystemSaveReader() {
+    FsSaveDataInfoReader reader{};
+    Result rc = fsOpenSaveDataInfoReader(&reader, Space);
+    Check("open system save reader", R_SUCCEEDED(rc), rc);
+    if (R_FAILED(rc)) return;
+    kumo::ScopeExit close([&] { fsSaveDataInfoReaderClose(&reader); });
+
+    bool found = false;
+    for (;;) {
+        FsSaveDataInfo info{};
+        s64 count = 0;
+        rc = fsSaveDataInfoReaderRead(&reader, &info, 1, &count);
+        if (R_FAILED(rc) || count != 1) break;
+        if (info.system_save_data_id == Save)
+            found = info.save_data_id == Save && info.save_data_space_id == Space &&
+                    info.save_data_type == FsSaveDataType_System;
+    }
+    Check("enumerate system save by its ID", R_SUCCEEDED(rc) && found, rc);
+}
+
 void TestSave() {
     constexpr char data[] = "saved"; FsFileSystem fs{}; Result rc = OpenSave(&fs);
     Check("missing save is not found", kumo::IsResult(rc, MAKERESULT(2, 1002)), rc);
     if (R_SUCCEEDED(rc)) fsFsClose(&fs);
     rc = fsCreate_SystemSaveData(Space, Save, 0x10000, 0x10000, 0); Check("create system save", R_SUCCEEDED(rc), rc);
     rc = fsCreate_SystemSaveData(Space, Save, 0x10000, 0x10000, 0); Check("duplicate save is refused", kumo::IsResult(rc, MAKERESULT(2, 2)), rc);
+    CheckSystemSaveReader();
     rc = OpenSave(&fs); Check("open system save", R_SUCCEEDED(rc), rc); if (R_FAILED(rc)) return;
     FsFileSystem second{}; rc = OpenSave(&second); Check("second save mount is refused", R_FAILED(rc), rc); if (R_SUCCEEDED(rc)) fsFsClose(&second);
     rc = Write(&fs, "/lost.txt", data, sizeof(data)); Check("write without commit", R_SUCCEEDED(rc), rc); fsFsClose(&fs);
@@ -111,7 +132,8 @@ void TestSave() {
     FsFileSystem system{};
     rc = fsOpenBisFileSystem(&system, FsBisPartitionId_System, Path(""));
     if (R_SUCCEEDED(rc)) {
-        rc = fsFsRenameDirectory(&system, Path("/save/8000000000004242/0"), Path("/save/8000000000004242/old"));
+        rc = fsFsRenameDirectory(&system, Path("/save/00_00_8000000000004242_00000000000000000000000000000000_00_0000/0"),
+                                 Path("/save/00_00_8000000000004242_00000000000000000000000000000000_00_0000/old"));
         fsFsClose(&system);
     }
     Check("stage interrupted commit", R_SUCCEEDED(rc), rc);
@@ -133,6 +155,72 @@ void TestSave() {
     Check("change and read save flags", R_SUCCEEDED(rc) && R_SUCCEEDED(rc2) && again.flags == extra.flags, rc);
     rc = fsDeleteSaveDataFileSystemBySaveDataSpaceId(Space, Save); Check("delete save", R_SUCCEEDED(rc), rc);
     rc = OpenSave(&fs); Check("deleted save is not found", kumo::IsResult(rc, MAKERESULT(2, 1002)), rc); if (R_SUCCEEDED(rc)) fsFsClose(&fs);
+}
+
+void TestApplicationSaveQueries(const FsSaveDataAttribute &attribute, FsSaveDataSpaceId space) {
+    const struct {
+        u8 space;
+        u8 pad[7];
+        FsSaveDataAttribute attribute;
+    } lookup{static_cast<u8>(space), {}, attribute};
+    FsSaveDataExtraData extra{};
+    Result rc = serviceDispatchIn(fsGetServiceSession(), 69, lookup,
+        .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_Out },
+        .buffers = { { &extra, sizeof(extra) } });
+    Check("read application extra data by attribute",
+          R_SUCCEEDED(rc) && extra.attr.application_id == Program && extra.owner_id == Program &&
+          extra.data_size == 0x10000 && extra.journal_size == 0x10000, rc);
+
+    FsSaveDataInfoReader reader{};
+    rc = fsOpenSaveDataInfoReader(&reader, FsSaveDataSpaceId_All);
+    Check("open all-space save reader", R_SUCCEEDED(rc), rc);
+    u64 enumerated_id = 0;
+    if (R_SUCCEEDED(rc)) {
+        s64 count = 0;
+        do {
+            FsSaveDataInfo info{};
+            rc = fsSaveDataInfoReaderRead(&reader, &info, 1, &count);
+            if (R_SUCCEEDED(rc) && count == 1 && info.application_id == Program && info.save_data_space_id == space &&
+                info.uid.uid[0] == attribute.uid.uid[0] && info.uid.uid[1] == attribute.uid.uid[1] &&
+                info.save_data_type == FsSaveDataType_Account && info.size == 0x10000)
+                enumerated_id = info.save_data_id;
+        } while (R_SUCCEEDED(rc) && count == 1);
+        Check("enumerate application save and reach end of reader", R_SUCCEEDED(rc) && count == 0 && enumerated_id != 0, rc);
+        fsSaveDataInfoReaderClose(&reader);
+    }
+
+    FsSaveDataFilter filter{};
+    filter.filter_by_application_id = true;
+    filter.filter_by_user_id = true;
+    filter.attr = attribute;
+    rc = fsOpenSaveDataInfoReaderWithFilter(&reader, space, &filter);
+    Check("open filtered save reader", R_SUCCEEDED(rc), rc);
+    if (R_SUCCEEDED(rc)) {
+        FsSaveDataInfo info[2]{};
+        s64 count = 0;
+        rc = fsSaveDataInfoReaderRead(&reader, info, 2, &count);
+        Check("filtered reader returns one matching save with the same ID",
+              R_SUCCEEDED(rc) && count == 1 && enumerated_id != 0 && info[0].save_data_id == enumerated_id, rc);
+        fsSaveDataInfoReaderClose(&reader);
+    }
+
+    struct {
+        u8 space;
+        u8 pad[7];
+        FsSaveDataFilter filter;
+    } find{static_cast<u8>(space), {}, filter};
+    FsSaveDataInfo info{};
+    s64 count = 0;
+    rc = serviceDispatchInOut(fsGetServiceSession(), 67, find, count,
+        .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_Out },
+        .buffers = { { &info, sizeof(info) } });
+    Check("find matching save in a bounded output buffer",
+          R_SUCCEEDED(rc) && count == 1 && enumerated_id != 0 && info.save_data_id == enumerated_id, rc);
+    ++find.filter.attr.uid.uid[0];
+    rc = serviceDispatchInOut(fsGetServiceSession(), 67, find, count,
+        .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_Out },
+        .buffers = { { &info, sizeof(info) } });
+    Check("no match for a different user", R_SUCCEEDED(rc) && count == 0, rc);
 }
 
 void TestApplicationSave() {
@@ -159,6 +247,8 @@ void TestApplicationSave() {
         const Result result = fsDeleteSaveDataFileSystemBySaveDataAttribute(space, &attribute);
         Check("delete application save by attribute", R_SUCCEEDED(result), result);
     });
+
+    TestApplicationSaveQueries(attribute, space);
 
     rc = fsCreateSaveDataFileSystem(&attribute, &creation, &meta);
     Check("duplicate application save", kumo::IsResult(rc, MAKERESULT(2, 2)), rc);

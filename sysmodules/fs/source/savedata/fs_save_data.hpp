@@ -17,6 +17,7 @@
  */
 #pragma once
 #include "fs_filesystem.hpp"
+#include <vector>
 
 namespace kumo::horizon::hzfs::savedata {
 
@@ -35,6 +36,9 @@ namespace kumo::horizon::hzfs::savedata {
     Result DeleteSaveData(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute);
 
     Result ReadExtraData(fs::SaveDataExtraData *out, fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute);
+
+    Result ListSaveData(std::vector<fs::SaveDataInfo> &out, std::optional<fs::SaveDataSpaceId> space,
+                        const fs::SaveDataFilter *filter = nullptr);
 
     /* Only the flags can be changed after creation. */
     Result WriteExtraDataFlags(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute, u32 flags);

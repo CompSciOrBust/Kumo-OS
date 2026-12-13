@@ -113,21 +113,12 @@ struct Journal {
         KUMO_TRY(RestoreBackup());
         DirectoryEntryType type;
         const Result committed_result = root->GetEntryType(&type, committed);
-        if (committed_result != ResultPathNotFound()) {
-            KUMO_TRY(committed_result);
-            return read_only ? 0 : Copy(working, committed);
-        }
-
-        /* Initialize empty saves and recover the working tree of older saves. */
-        rc = root->GetEntryType(&type, working);
-        if (rc == ResultPathNotFound())
-            KUMO_TRY(root->CreateDirectory(working));
+        if (committed_result == ResultPathNotFound())
+            KUMO_TRY(root->CreateDirectory(committed));
         else
-            KUMO_TRY(rc);
+            KUMO_TRY(committed_result);
 
-        KUMO_TRY(Copy(staging, working));
-        KUMO_TRY(root->RenameDirectory(staging, committed));
-        return root->Flush();
+        return read_only ? 0 : Copy(working, committed);
     }
 
     Result RestoreBackup() {

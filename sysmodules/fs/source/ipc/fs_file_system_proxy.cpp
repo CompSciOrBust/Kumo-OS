@@ -49,6 +49,14 @@ struct SaveAttributeRequest {
     u8 pad[7];
     SaveDataAttribute attribute;
 };
+struct SaveFilterRequest {
+    static constexpr size_t WireBytes = 0x50;
+    SaveDataSpaceId space;
+    u8 pad[7];
+    SaveDataFilter filter;
+};
+static_assert(sizeof(SaveFilterRequest) == SaveFilterRequest::WireBytes);
+
 struct CreateSave {
     static constexpr size_t WireBytes = 0x80;
     SaveDataAttribute attribute;
@@ -87,12 +95,51 @@ Result OpenContent(ConcurrentReply &reply, InBuffer buffer, u32 type, u64 progra
     return ReturnFileSystem(reply, std::move(fs));
 }
 
-Result ReadExtra(OutBuffer buffer, SaveDataSpaceId space, u64 id) {
+Result ReadExtra(OutBuffer buffer, SaveDataSpaceId space, const SaveDataAttribute &attribute) {
     KUMO_UNLESS(buffer.GetSize() == sizeof(SaveDataExtraData), ResultInvalidArgument());
     SaveDataExtraData data{};
-    KUMO_TRY(savedata::ReadExtraData(&data, space, savedata::MakeSystemSaveDataAttribute(id)));
+    KUMO_TRY(savedata::ReadExtraData(&data, space, attribute));
     std::memcpy(buffer.GetPointer(), &data, sizeof(data));
     return 0;
+}
+
+size_t CopySaveInfo(OutBuffer buffer, std::span<const SaveDataInfo> entries) {
+    const size_t count = std::min(entries.size(), buffer.GetSize() / sizeof(SaveDataInfo));
+    if (count != 0)
+        std::memcpy(buffer.GetPointer(), entries.data(), count * sizeof(SaveDataInfo));
+    return count;
+}
+
+class SaveDataInfoReader final : public ServiceObject {
+    std::vector<SaveDataInfo> entries_;
+    size_t cursor_ = 0;
+    kumo::Mutex mutex_;
+
+  public:
+    explicit SaveDataInfoReader(std::vector<SaveDataInfo> entries) : entries_(std::move(entries)) {}
+
+  private:
+    bool Dispatch(ConcurrentRequest &request, ConcurrentReply &reply) override {
+        if (request.input.header.command_id != 0)
+            return false;
+        static constexpr CommandTable commands({
+            MakeCommand<SaveDataInfoReader, NoData, s64, 0, 1,
+                        [](SaveDataInfoReader &self, const NoData &, s64 &out, auto &args) -> Result {
+                            std::scoped_lock lock(self.mutex_);
+                            out = CopySaveInfo(args.Out(0), std::span(self.entries_).subspan(self.cursor_));
+                            self.cursor_ += static_cast<size_t>(out);
+                            return 0;
+                        }>(0, Mapped),
+        });
+        return commands.Dispatch(this, request, reply);
+    }
+};
+
+Result OpenSaveDataInfoReader(ConcurrentReply &reply, std::optional<SaveDataSpaceId> space,
+                              const SaveDataFilter *filter = nullptr) {
+    std::vector<SaveDataInfo> entries;
+    KUMO_TRY(savedata::ListSaveData(entries, space, filter));
+    return ReturnObject<SaveDataInfoReader>(reply, std::move(entries));
 }
 
 struct UnimplementedCommand {
@@ -254,11 +301,11 @@ class Proxy final : public ServiceObject {
             OpenApplicationSave<true>(53),
             MakeCommand<Proxy, SaveKey, NoData, 0, 1,
                         [](Proxy &, const SaveKey &in, NoData &, auto &args) {
-                            return ReadExtra(args.Out(0), in.space, in.id);
+                            return ReadExtra(args.Out(0), in.space, savedata::MakeSystemSaveDataAttribute(in.id));
                         }>(57, Mapped),
             MakeCommand<Proxy, u64, NoData, 0, 1,
                         [](Proxy &, u64 id, NoData &, auto &args) {
-                            return ReadExtra(args.Out(0), SaveDataSpaceId::System, id);
+                            return ReadExtra(args.Out(0), SaveDataSpaceId::System, savedata::MakeSystemSaveDataAttribute(id));
                         }>(58, Mapped),
             MakeCommand<Proxy, SaveKey, NoData, 1, 0,
                         [](Proxy &, const SaveKey &in, NoData &, auto &args) -> Result {
@@ -270,6 +317,32 @@ class Proxy final : public ServiceObject {
                             return savedata::WriteExtraDataFlags(in.space, savedata::MakeSystemSaveDataAttribute(in.id),
                                                                  flags);
                         }>(59, Mapped),
+            MakeCommand<Proxy, NoData, NoData, 0, 0,
+                        [](Proxy &, const NoData &, NoData &, auto &args) {
+                            return OpenSaveDataInfoReader(args.reply, std::nullopt);
+                        }>(60),
+            MakeCommand<Proxy, u8, NoData, 0, 0,
+                        [](Proxy &, u8 space, NoData &, auto &args) {
+                            return OpenSaveDataInfoReader(args.reply, static_cast<SaveDataSpaceId>(space));
+                        }>(61),
+            MakeCommand<Proxy, SaveFilterRequest, s64, 0, 1,
+                        [](Proxy &, const SaveFilterRequest &in, s64 &out, auto &args) -> Result {
+                            std::vector<SaveDataInfo> entries;
+                            KUMO_TRY(savedata::ListSaveData(entries, in.space, &in.filter));
+                            out = CopySaveInfo(args.Out(0), entries);
+                            return 0;
+                        }>(67, Mapped),
+            MakeCommand<Proxy, SaveFilterRequest, NoData, 0, 0,
+                        [](Proxy &, const SaveFilterRequest &in, NoData &, auto &args) {
+                            return OpenSaveDataInfoReader(args.reply, in.space, &in.filter);
+                        }>(68),
+            MakeCommand<Proxy, SaveAttributeRequest, NoData, 0, 1,
+                        [](Proxy &self, const SaveAttributeRequest &in, NoData &, auto &args) -> Result {
+                            auto attribute = in.attribute;
+                            if (attribute.type != SaveDataType::System)
+                                KUMO_TRY(self.ResolveApplication(attribute));
+                            return ReadExtra(args.Out(0), in.space, attribute);
+                        }>(69, Mapped),
             MakeCommand<Proxy, u32, NoData, 0, 0,
                         [](Proxy &, u32 id, NoData &, auto &args) -> Result {
                             Fs fs;
@@ -315,6 +388,15 @@ class Proxy final : public ServiceObject {
             if (hosversionBefore(3, 0, 0))
                 return false;
             break;
+        case 67:
+        case 68:
+            if (hosversionBefore(6, 0, 0))
+                return false;
+            break;
+        case 69:
+            if (hosversionBefore(8, 0, 0))
+                return false;
+            break;
         case 1003:
             if (hosversionGet() > MAKEHOSVERSION(21, 2, 0))
                 return false;
@@ -330,6 +412,8 @@ class Proxy final : public ServiceObject {
         case 51:
         case 52:
         case 58:
+        case 60:
+        case 61:
         case 110:
         case 200:
         case 400:

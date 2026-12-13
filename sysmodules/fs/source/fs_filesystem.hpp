@@ -97,7 +97,7 @@ class SubDirectoryFileSystem : public IFileSystem {
     explicit SubDirectoryFileSystem(std::shared_ptr<IFileSystem> base) : base_(std::move(base)) {}
     Result Initialize(const Path &path);
 
-  private:
+  protected:
     Result DoCreateFile(const Path &, s64, int) override;
     Result DoDeleteFile(const Path &) override;
     Result DoCreateDirectory(const Path &) override;

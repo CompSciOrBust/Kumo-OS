@@ -5,7 +5,6 @@ constexpr UnimplementedCommand UnimplementedProxyCommands[] = {
     {7, MAKEHOSVERSION(2, 0, 0), UINT32_MAX}, // OpenFileSystemWithPatch
     {9, MAKEHOSVERSION(3, 0, 0), UINT32_MAX}, // OpenDataFileSystemByProgramId
     {17, 0, UINT32_MAX}, // OpenHostFileSystem
-    {22, 0, UINT32_MAX}, // CreateSaveDataFileSystem
     {24, 0, UINT32_MAX}, // RegisterSaveDataFileSystemAtomicDeletion
     {30, 0, UINT32_MAX}, // OpenGameCardStorage
     {31, 0, UINT32_MAX}, // OpenGameCardFileSystem
@@ -14,8 +13,6 @@ constexpr UnimplementedCommand UnimplementedProxyCommands[] = {
     {34, MAKEHOSVERSION(5, 0, 0), UINT32_MAX}, // GetCacheStorageSize
     {35, MAKEHOSVERSION(6, 0, 0), UINT32_MAX}, // CreateSaveDataFileSystemWithHashSalt
     {36, MAKEHOSVERSION(9, 0, 0), UINT32_MAX}, // OpenHostFileSystemWithOption
-    {51, 0, UINT32_MAX}, // OpenSaveDataFileSystem
-    {53, MAKEHOSVERSION(2, 0, 0), UINT32_MAX}, // OpenReadOnlySaveDataFileSystem
     {60, 0, UINT32_MAX}, // OpenSaveDataInfoReader
     {61, 0, UINT32_MAX}, // OpenSaveDataInfoReaderBySaveDataSpaceId
     {62, MAKEHOSVERSION(5, 0, 0), UINT32_MAX}, // OpenSaveDataInfoReaderOnlyCacheStorage

@@ -81,7 +81,7 @@ struct Journal {
     std::shared_ptr<IFileSystem> root;
     std::unique_ptr<IFile> lock;
     std::atomic<size_t> writers{0};
-    Path working, committed, staging;
+    Path working, committed, staging, backup;
     explicit Journal(std::shared_ptr<IFileSystem> fs) : root(std::move(fs)) {}
 
     Result Copy(const Path &target, const Path &source) {
@@ -96,12 +96,13 @@ struct Journal {
         return root->Flush();
     }
 
-    Result Initialize() {
+    Result Initialize(bool read_only) {
         Path lock_path;
         KUMO_TRY(lock_path.InitializeWithNormalization("/.lock"));
         KUMO_TRY(working.InitializeWithNormalization("/1"));
         KUMO_TRY(committed.InitializeWithNormalization("/0"));
         KUMO_TRY(staging.InitializeWithNormalization("/_"));
+        KUMO_TRY(backup.InitializeWithNormalization("/old"));
 
         Result rc = root->OpenFile(&lock, lock_path, OpenMode_ReadWrite);
         if (rc == ResultPathNotFound()) {
@@ -109,37 +110,54 @@ struct Journal {
             rc = root->OpenFile(&lock, lock_path, OpenMode_ReadWrite);
         }
         KUMO_TRY(rc);
+        KUMO_TRY(RestoreBackup());
         DirectoryEntryType type;
+        const Result committed_result = root->GetEntryType(&type, committed);
+        if (committed_result != ResultPathNotFound()) {
+            KUMO_TRY(committed_result);
+            return read_only ? 0 : Copy(working, committed);
+        }
+
+        /* Initialize empty saves and recover the working tree of older saves. */
         rc = root->GetEntryType(&type, working);
         if (rc == ResultPathNotFound())
             KUMO_TRY(root->CreateDirectory(working));
         else
             KUMO_TRY(rc);
 
-        rc = root->GetEntryType(&type, committed);
-        if (rc == ResultPathNotFound()) {
-            KUMO_TRY(Copy(staging, working));
-            KUMO_TRY(root->RenameDirectory(staging, committed));
-            return root->Flush();
-        }
-        KUMO_TRY(rc);
-        return Copy(working, committed);
+        KUMO_TRY(Copy(staging, working));
+        KUMO_TRY(root->RenameDirectory(staging, committed));
+        return root->Flush();
+    }
+
+    Result RestoreBackup() {
+        DirectoryEntryType type;
+        const Result committed_result = root->GetEntryType(&type, committed);
+        if (committed_result != ResultPathNotFound())
+            return committed_result;
+
+        const Result backup_result = root->GetEntryType(&type, backup);
+        if (backup_result == ResultPathNotFound())
+            return 0;
+        KUMO_TRY(backup_result);
+        KUMO_TRY(RetryLocked([&] { return root->RenameDirectory(backup, committed); }));
+        return root->Flush();
     }
 
     Result Commit() {
         KUMO_UNLESS(writers.load() == 0, ResultWriteModeFileNotClosed());
-        DirectoryEntryType type;
-        Result rc = root->GetEntryType(&type, committed);
-        if (rc != ResultPathNotFound()) {
-            KUMO_TRY(rc);
-            const Result remove = root->DeleteDirectoryRecursively(staging);
-            if (remove != ResultPathNotFound())
-                KUMO_TRY(remove);
-            KUMO_TRY(RetryLocked([&] { return root->RenameDirectory(committed, staging); }));
-        }
+        KUMO_TRY(RestoreBackup());
         KUMO_TRY(RetryLocked([&] { return Copy(staging, working); }));
+
+        const Result remove = root->DeleteDirectoryRecursively(backup);
+        if (remove != ResultPathNotFound())
+            KUMO_TRY(remove);
+        KUMO_TRY(RetryLocked([&] { return root->RenameDirectory(committed, backup); }));
         KUMO_TRY(RetryLocked([&] { return root->RenameDirectory(staging, committed); }));
-        return root->Flush();
+        KUMO_TRY(root->Flush());
+        /* A leftover backup is harmless and will be cleared before the next commit. */
+        (void)root->DeleteDirectoryRecursively(backup);
+        return 0;
     }
 };
 
@@ -179,15 +197,59 @@ class JournalFile final : public IFile {
 class JournalFileSystem final : public SubDirectoryFileSystem {
     std::shared_ptr<Journal> journal_;
     kumo::Mutex mutex_;
+    const bool read_only_;
 
   public:
-    explicit JournalFileSystem(std::shared_ptr<Journal> journal)
-        : SubDirectoryFileSystem(journal->root), journal_(std::move(journal)) {}
-    Result Initialize() { return SubDirectoryFileSystem::Initialize(journal_->working); }
+    JournalFileSystem(std::shared_ptr<Journal> journal, bool read_only)
+        : SubDirectoryFileSystem(journal->root), journal_(std::move(journal)), read_only_(read_only) {}
+    Result Initialize() { return SubDirectoryFileSystem::Initialize(read_only_ ? journal_->committed : journal_->working); }
 
   private:
+    static constexpr Result ReadOnly = kumo::fs::Error(6369);
+
+    Result DoCreateFile(const Path &path, s64 size, int flags) override {
+        std::scoped_lock lock(mutex_);
+        return read_only_ ? ReadOnly : SubDirectoryFileSystem::DoCreateFile(path, size, flags);
+    }
+
+    Result DoDeleteFile(const Path &path) override {
+        std::scoped_lock lock(mutex_);
+        return read_only_ ? ReadOnly : SubDirectoryFileSystem::DoDeleteFile(path);
+    }
+
+    Result DoCreateDirectory(const Path &path) override {
+        std::scoped_lock lock(mutex_);
+        return read_only_ ? ReadOnly : SubDirectoryFileSystem::DoCreateDirectory(path);
+    }
+
+    Result DoDeleteDirectory(const Path &path) override {
+        std::scoped_lock lock(mutex_);
+        return read_only_ ? ReadOnly : SubDirectoryFileSystem::DoDeleteDirectory(path);
+    }
+
+    Result DoDeleteDirectoryRecursively(const Path &path) override {
+        std::scoped_lock lock(mutex_);
+        return read_only_ ? ReadOnly : SubDirectoryFileSystem::DoDeleteDirectoryRecursively(path);
+    }
+
+    Result DoCleanDirectoryRecursively(const Path &path) override {
+        std::scoped_lock lock(mutex_);
+        return read_only_ ? ReadOnly : SubDirectoryFileSystem::DoCleanDirectoryRecursively(path);
+    }
+
+    Result DoRenameFile(const Path &from, const Path &to) override {
+        std::scoped_lock lock(mutex_);
+        return read_only_ ? ReadOnly : SubDirectoryFileSystem::DoRenameFile(from, to);
+    }
+
+    Result DoRenameDirectory(const Path &from, const Path &to) override {
+        std::scoped_lock lock(mutex_);
+        return read_only_ ? ReadOnly : SubDirectoryFileSystem::DoRenameDirectory(from, to);
+    }
+
     Result DoOpenFile(std::unique_ptr<IFile> *out, const Path &path, OpenMode mode) override {
         std::scoped_lock lock(mutex_);
+        KUMO_UNLESS(!read_only_ || mode == OpenMode_Read, ResultInvalidOpenMode());
         Path resolved;
         KUMO_TRY(Resolve(resolved, path));
         std::unique_ptr<IFile> file;
@@ -196,18 +258,19 @@ class JournalFileSystem final : public SubDirectoryFileSystem {
         KUMO_UNLESS(*out, ResultAllocationMemoryFailed());
         return 0;
     }
+
     Result DoCommit() override {
         std::scoped_lock lock(mutex_);
-        return journal_->Commit();
+        return read_only_ ? 0 : journal_->Commit();
     }
 };
 }
 
-Result MountJournal(std::shared_ptr<IFileSystem> *out, std::shared_ptr<IFileSystem> save_root) {
+Result MountJournal(std::shared_ptr<IFileSystem> *out, std::shared_ptr<IFileSystem> save_root, bool read_only) {
     auto journal = AllocateShared<Journal>(std::move(save_root));
     KUMO_UNLESS(journal, ResultAllocationMemoryFailed());
-    KUMO_TRY(journal->Initialize());
-    auto fs = AllocateShared<JournalFileSystem>(std::move(journal));
+    KUMO_TRY(journal->Initialize(read_only));
+    auto fs = AllocateShared<JournalFileSystem>(std::move(journal), read_only);
     KUMO_UNLESS(fs, ResultAllocationMemoryFailed());
     KUMO_TRY(fs->Initialize());
     *out = std::move(fs);

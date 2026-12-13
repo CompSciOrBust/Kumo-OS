@@ -54,6 +54,14 @@ struct CreateSave {
     SaveDataAttribute attribute;
     SaveDataCreationInfo creation;
 };
+struct CreateApplicationSave {
+    static constexpr size_t WireBytes = 0x90;
+    SaveDataAttribute attribute;
+    SaveDataCreationInfo creation;
+    SaveDataMetaInfo meta;
+};
+static_assert(sizeof(CreateApplicationSave) == CreateApplicationSave::WireBytes);
+
 struct RegisterProgram {
     static constexpr size_t WireBytes = 0x28;
     u8 storage_id;
@@ -130,6 +138,29 @@ class Proxy final : public ServiceObject {
   public:
     std::atomic<u64> process_id{0};
 
+  private:
+    Result ResolveApplication(SaveDataAttribute &attribute) const {
+        if (attribute.program_id.value == 0) {
+            registry::ProgramInfo program{};
+            const u64 pid = process_id.load(std::memory_order_relaxed);
+            KUMO_UNLESS(pid != 0 && registry::GetProgramInfo(&program, pid), ResultTargetNotFound());
+            attribute.program_id = program.program_id;
+        }
+        return 0;
+    }
+
+    template <bool ReadOnly>
+    static consteval auto OpenApplicationSave(u32 id) {
+        return MakeCommand<Proxy, SaveAttributeRequest, NoData, 0, 0,
+                           [](Proxy &self, const SaveAttributeRequest &in, NoData &, auto &args) -> Result {
+                               auto attribute = in.attribute;
+                               KUMO_TRY(self.ResolveApplication(attribute));
+                               Fs fs;
+                               KUMO_TRY(savedata::OpenApplicationSaveData(&fs, in.space, attribute, ReadOnly));
+                               return ReturnFileSystem(args.reply, std::move(fs));
+                           }>(id);
+    }
+
     bool Dispatch(ConcurrentRequest &request, ConcurrentReply &reply) override {
         static constexpr CommandTable commands({
             SetProcess<Proxy>(1),
@@ -181,16 +212,22 @@ class Proxy final : public ServiceObject {
                         }>(19),
             MakeCommand<Proxy, u64, NoData, 0, 0,
                         [](Proxy &, u64 id, NoData &, auto &) {
-                            return savedata::DeleteSystemSaveData(SaveDataSpaceId::System,
+                            return savedata::DeleteSaveData(SaveDataSpaceId::System,
                                                                   savedata::MakeSystemSaveDataAttribute(id));
                         }>(21),
+            MakeCommand<Proxy, CreateApplicationSave, NoData, 0, 0,
+                        [](Proxy &self, const CreateApplicationSave &in, NoData &, auto &) -> Result {
+                            auto attribute = in.attribute;
+                            KUMO_TRY(self.ResolveApplication(attribute));
+                            return savedata::CreateApplicationSaveData(attribute, in.creation, in.meta);
+                        }>(22),
             MakeCommand<Proxy, CreateSave, NoData, 0, 0,
                         [](Proxy &, const CreateSave &in, NoData &, auto &) {
                             return savedata::CreateSystemSaveData(in.attribute, in.creation);
                         }>(23),
             MakeCommand<Proxy, SaveKey, NoData, 0, 0,
                         [](Proxy &, const SaveKey &in, NoData &, auto &) {
-                            return savedata::DeleteSystemSaveData(in.space,
+                            return savedata::DeleteSaveData(in.space,
                                                                   savedata::MakeSystemSaveDataAttribute(in.id));
                         }>(25),
             MakeCommand<Proxy, NoData, NoData, 0, 0,
@@ -201,15 +238,20 @@ class Proxy final : public ServiceObject {
                             return 0;
                         }>(27),
             MakeCommand<Proxy, SaveAttributeRequest, NoData, 0, 0,
-                        [](Proxy &, const SaveAttributeRequest &in, NoData &, auto &) {
-                            return savedata::DeleteSystemSaveData(in.space, in.attribute);
+                        [](Proxy &self, const SaveAttributeRequest &in, NoData &, auto &) -> Result {
+                            auto attribute = in.attribute;
+                            if (attribute.type != SaveDataType::System)
+                                KUMO_TRY(self.ResolveApplication(attribute));
+                            return savedata::DeleteSaveData(in.space, attribute);
                         }>(28),
+            OpenApplicationSave<false>(51),
             MakeCommand<Proxy, SaveAttributeRequest, NoData, 0, 0,
                         [](Proxy &, const SaveAttributeRequest &in, NoData &, auto &args) -> Result {
                             Fs fs;
                             KUMO_TRY(savedata::OpenSystemSaveData(&fs, in.space, in.attribute));
                             return ReturnFileSystem(args.reply, std::move(fs));
                         }>(52),
+            OpenApplicationSave<true>(53),
             MakeCommand<Proxy, SaveKey, NoData, 0, 1,
                         [](Proxy &, const SaveKey &in, NoData &, auto &args) {
                             return ReadExtra(args.Out(0), in.space, in.id);
@@ -256,6 +298,7 @@ class Proxy final : public ServiceObject {
         case 25:
         case 26:
         case 27:
+        case 53:
         case 59:
             if (hosversionBefore(2, 0, 0))
                 return false;
@@ -282,7 +325,9 @@ class Proxy final : public ServiceObject {
         case 13:
         case 18:
         case 21:
+        case 22:
         case 23:
+        case 51:
         case 52:
         case 58:
         case 110:

@@ -101,10 +101,31 @@ void TestSave() {
     rc = fsDeleteSaveDataFileSystemBySaveDataSpaceId(Space, Save); Check("deleting mounted save is refused", R_FAILED(rc), rc); fsFsClose(&fs);
     rc = OpenSave(&fs); if (R_SUCCEEDED(rc)) { FsFile f{}; rc = fsFsOpenFile(&fs, Path("/dir/kept.txt"), FsOpenMode_Write, &f); if (R_SUCCEEDED(rc)) { rc = fsFsCommit(&fs); fsFileClose(&f); } fsFsClose(&fs); }
     Check("commit refuses an open writable file", kumo::IsResult(rc, MAKERESULT(2, 6457)), rc);
-    FsFileSystem system{}; rc = fsOpenBisFileSystem(&system, FsBisPartitionId_System, Path(""));
-    if (R_SUCCEEDED(rc)) { rc = fsFsRenameDirectory(&system, Path("/save/8000000000004242/0"), Path("/save/8000000000004242/_")); fsFsClose(&system); }
+    rc = OpenSave(&fs);
+    if (R_SUCCEEDED(rc)) {
+        rc = Write(&fs, "/lost.txt", data, sizeof(data));
+        fsFsClose(&fs);
+    }
+    Check("write uncommitted data before simulated interruption", R_SUCCEEDED(rc), rc);
+
+    FsFileSystem system{};
+    rc = fsOpenBisFileSystem(&system, FsBisPartitionId_System, Path(""));
+    if (R_SUCCEEDED(rc)) {
+        rc = fsFsRenameDirectory(&system, Path("/save/8000000000004242/0"), Path("/save/8000000000004242/old"));
+        fsFsClose(&system);
+    }
     Check("stage interrupted commit", R_SUCCEEDED(rc), rc);
-    if (R_SUCCEEDED(rc)) { rc = OpenSave(&fs); if (R_SUCCEEDED(rc)) { rc = Read(&fs, "/dir/kept.txt", &size); fsFsClose(&fs); } Check("mount repairs interrupted commit", R_SUCCEEDED(rc) && size == sizeof(data) && std::memcmp(buffer, data, size) == 0, rc); }
+    rc = OpenSave(&fs);
+    if (R_SUCCEEDED(rc)) {
+        rc = Read(&fs, "/dir/kept.txt", &size);
+        Check("mount recovers last committed contents",
+              R_SUCCEEDED(rc) && size == sizeof(data) && std::memcmp(buffer, data, size) == 0, rc);
+        rc = fsFsGetEntryType(&fs, Path("/lost.txt"), &type);
+        Check("recovery discards the uncommitted working tree", kumo::IsResult(rc, MAKERESULT(2, 1)), rc);
+        fsFsClose(&fs);
+    } else {
+        Check("mount recovers last committed contents", false, rc);
+    }
     FsSaveDataExtraData extra{}; rc = fsReadSaveDataFileSystemExtraDataBySaveDataSpaceId(&extra, sizeof(extra), Space, Save);
     Check("read save flags", R_SUCCEEDED(rc) && extra.flags == 0, rc);
     extra.flags = FsSaveDataFlags_KeepAfterResettingSystemSaveData; rc = fsWriteSaveDataFileSystemExtraData(&extra, sizeof(extra), Space, Save);
@@ -112,6 +133,74 @@ void TestSave() {
     Check("change and read save flags", R_SUCCEEDED(rc) && R_SUCCEEDED(rc2) && again.flags == extra.flags, rc);
     rc = fsDeleteSaveDataFileSystemBySaveDataSpaceId(Space, Save); Check("delete save", R_SUCCEEDED(rc), rc);
     rc = OpenSave(&fs); Check("deleted save is not found", kumo::IsResult(rc, MAKERESULT(2, 1002)), rc); if (R_SUCCEEDED(rc)) fsFsClose(&fs);
+}
+
+void TestApplicationSave() {
+    constexpr auto space = FsSaveDataSpaceId_User;
+    constexpr AccountUid user{{1, 2}}, other_user{{2, 1}};
+    constexpr FsSaveDataAttribute attribute{
+        .application_id = Program, .uid = user, .save_data_type = FsSaveDataType_Account,
+    };
+    constexpr FsSaveDataCreationInfo creation{
+        .save_data_size = 0x10000, .journal_size = 0x10000,
+        .owner_id = Program, .save_data_space_id = space,
+    };
+    constexpr FsSaveDataMetaInfo meta{.size = 0x40060, .type = FsSaveDataMetaType_Thumbnail};
+    constexpr char data[] = "application save";
+    FsFileSystem fs{};
+    Result rc = fsOpen_SaveData(&fs, Program, user);
+    Check("missing application save", kumo::IsResult(rc, MAKERESULT(2, 1002)), rc);
+    if (R_SUCCEEDED(rc)) fsFsClose(&fs);
+
+    rc = fsCreateSaveDataFileSystem(&attribute, &creation, &meta);
+    Check("create application save", R_SUCCEEDED(rc), rc);
+    if (R_FAILED(rc)) return;
+    kumo::ScopeExit cleanup([&] {
+        const Result result = fsDeleteSaveDataFileSystemBySaveDataAttribute(space, &attribute);
+        Check("delete application save by attribute", R_SUCCEEDED(result), result);
+    });
+
+    rc = fsCreateSaveDataFileSystem(&attribute, &creation, &meta);
+    Check("duplicate application save", kumo::IsResult(rc, MAKERESULT(2, 2)), rc);
+    rc = fsOpen_SaveData(&fs, Program, other_user);
+    Check("save is scoped to its account", kumo::IsResult(rc, MAKERESULT(2, 1002)), rc);
+    if (R_SUCCEEDED(rc)) fsFsClose(&fs);
+    rc = fsOpen_SaveData(&fs, Program, user);
+    Check("open application save", R_SUCCEEDED(rc), rc);
+    if (R_FAILED(rc)) return;
+
+    FsFileSystem second{};
+    rc = fsOpen_SaveDataReadOnly(&second, Program, user);
+    Check("read-only open respects exclusive mount", kumo::IsResult(rc, MAKERESULT(2, 7)), rc);
+    if (R_SUCCEEDED(rc)) fsFsClose(&second);
+    rc = Write(&fs, "/kept", data, sizeof(data));
+    if (R_SUCCEEDED(rc)) rc = fsFsCommit(&fs);
+    Check("commit application save", R_SUCCEEDED(rc), rc);
+    rc = Write(&fs, "/discarded", data, sizeof(data));
+    Check("write after commit", R_SUCCEEDED(rc), rc);
+    fsFsClose(&fs);
+
+    rc = fsOpen_SaveDataReadOnly(&fs, Program, user);
+    Check("open application save read-only", R_SUCCEEDED(rc), rc);
+    if (R_FAILED(rc)) return;
+    size_t size = 0;
+    rc = Read(&fs, "/kept", &size);
+    Check("read-only mount reads committed contents",
+          R_SUCCEEDED(rc) && size == sizeof(data) && std::memcmp(buffer, data, size) == 0, rc);
+    FsDirEntryType type{};
+    rc = fsFsGetEntryType(&fs, Path("/discarded"), &type);
+    Check("read-only mount excludes uncommitted contents", kumo::IsResult(rc, MAKERESULT(2, 1)), rc);
+    rc = fsFsDeleteFile(&fs, Path("/kept"));
+    Check("read-only mount refuses deletion", kumo::IsResult(rc, MAKERESULT(2, 6369)), rc);
+    rc = fsFsCreateDirectory(&fs, Path("/new"));
+    Check("read-only mount refuses creation", kumo::IsResult(rc, MAKERESULT(2, 6369)), rc);
+    FsFile file{};
+    rc = fsFsOpenFile(&fs, Path("/kept"), FsOpenMode_Write, &file);
+    Check("read-only mount refuses writable handles", kumo::IsResult(rc, MAKERESULT(2, 6072)), rc);
+    if (R_SUCCEEDED(rc)) fsFileClose(&file);
+    rc = fsFsCommit(&fs);
+    Check("read-only commit succeeds", R_SUCCEEDED(rc), rc);
+    fsFsClose(&fs);
 }
 }
 extern "C" {
@@ -124,7 +213,7 @@ void __libnx_exit(int) { for (;;) svcSleepThread(1000000000); }
 int main(int, char **) {
     Log("[content_fs_test] starting\n");
     Result rc = fsInitialize(); Check("initialize FS", R_SUCCEEDED(rc), rc);
-    if (R_SUCCEEDED(rc)) { TestStorage(); rc = fsldrInitialize(); Check("initialize loader FS", R_SUCCEEDED(rc), rc); if (R_SUCCEEDED(rc)) { TestCode(); fsldrExit(); } TestSave(); }
+    if (R_SUCCEEDED(rc)) { TestStorage(); rc = fsldrInitialize(); Check("initialize loader FS", R_SUCCEEDED(rc), rc); if (R_SUCCEEDED(rc)) { TestCode(); fsldrExit(); } TestSave(); TestApplicationSave(); }
     Log("[content_fs_test] done: %d checks, %d failure(s)\n", checks, failures);
     for (;;) svcSleepThread(60000000000LL);
 }

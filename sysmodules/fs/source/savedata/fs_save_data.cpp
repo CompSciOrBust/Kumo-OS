@@ -12,7 +12,7 @@ namespace kumo::horizon::hzfs::savedata {
         constexpr const char ExtraDataName[] = "extra";
         constexpr const char LockFileName[]  = ".lock";
 
-        constexpr size_t SavePathLengthMax = 64;
+        constexpr size_t SavePathLengthMax = 96;
 
         /* Serializes creation, deletion and extra data access. Mounted save data have their own locking. */
         constinit kumo::Mutex g_mutex;
@@ -46,10 +46,32 @@ namespace kumo::horizon::hzfs::savedata {
             KUMO_SUCCEED();
         }
 
-        /* "/save/<id>", or "/save/<id>_<user>" for a save data that belongs to a user. */
-        void MakeSavePath(char *dst, size_t dst_size, const fs::SaveDataAttribute &attribute, const char *leaf = nullptr) {
+        Result CheckApplicationAttribute(const fs::SaveDataAttribute &attribute) {
+            switch (attribute.type) {
+                case fs::SaveDataType::Account:
+                case fs::SaveDataType::Bcat:
+                case fs::SaveDataType::Device:
+                case fs::SaveDataType::Cache:
+                    break;
+                default:
+                    return fs::ResultInvalidArgument();
+            }
+            KUMO_UNLESS(attribute.program_id.value != 0 && attribute.system_save_data_id == 0,
+                        fs::ResultInvalidArgument());
+            KUMO_UNLESS(attribute.rank == fs::SaveDataRank::Primary || attribute.rank == fs::SaveDataRank::Secondary,
+                        fs::ResultInvalidArgument());
+            KUMO_SUCCEED();
+        }
+
+        /* Keep the original ID-based path for system saves. */
+        void MakeSavePath(char *dst, size_t dst_size, fs::SaveDataSpaceId space, const fs::SaveDataAttribute &attribute, const char *leaf = nullptr) {
             int len;
-            if (attribute.user_id == fs::InvalidUserId) {
+            if (attribute.type != fs::SaveDataType::System) {
+                len = std::snprintf(dst, dst_size, "%s/app_%02x_%02x_%016" PRIx64 "_%016" PRIx64 "%016" PRIx64 "_%02x_%04x",
+                                    SaveDirectory, static_cast<unsigned>(space), static_cast<unsigned>(attribute.type),
+                                    attribute.program_id.value, attribute.user_id.data[1], attribute.user_id.data[0],
+                                    static_cast<unsigned>(attribute.rank), static_cast<unsigned>(attribute.index));
+            } else if (attribute.user_id == fs::InvalidUserId) {
                 len = std::snprintf(dst, dst_size, "%s/%016" PRIx64, SaveDirectory, attribute.system_save_data_id);
             } else {
                 len = std::snprintf(dst, dst_size, "%s/%016" PRIx64 "_%016" PRIx64 "%016" PRIx64, SaveDirectory, attribute.system_save_data_id, attribute.user_id.data[1], attribute.user_id.data[0]);
@@ -65,9 +87,9 @@ namespace kumo::horizon::hzfs::savedata {
         }
 
         /* A save data exists once its extra data has been written, which is the last step of creating it. */
-        Result ReadExtraDataImpl(fs::SaveDataExtraData *out, fs::fsa::IFileSystem *volume_fs, const fs::SaveDataAttribute &attribute) {
+        Result ReadExtraDataImpl(fs::SaveDataExtraData *out, fs::fsa::IFileSystem *volume_fs, fs::SaveDataSpaceId space, const fs::SaveDataAttribute &attribute) {
             char path[SavePathLengthMax];
-            MakeSavePath(path, sizeof(path), attribute, ExtraDataName);
+            MakeSavePath(path, sizeof(path), space, attribute, ExtraDataName);
 
             fs::Path fs_path;
             KUMO_TRY(MakePath(std::addressof(fs_path), path));
@@ -81,9 +103,10 @@ namespace kumo::horizon::hzfs::savedata {
             KUMO_SUCCEED();
         }
 
-        Result WriteExtraDataImpl(fs::fsa::IFileSystem *volume_fs, const fs::SaveDataAttribute &attribute, const fs::SaveDataExtraData &extra_data) {
+        Result WriteExtraDataImpl(fs::fsa::IFileSystem *volume_fs, fs::SaveDataSpaceId space, const fs::SaveDataAttribute &attribute, const fs::SaveDataExtraData &extra_data,
+                                  const char *name = ExtraDataName) {
             char path[SavePathLengthMax];
-            MakeSavePath(path, sizeof(path), attribute, ExtraDataName);
+            MakeSavePath(path, sizeof(path), space, attribute, name);
 
             fs::Path fs_path;
             KUMO_TRY(MakePath(std::addressof(fs_path), path));
@@ -113,11 +136,12 @@ namespace kumo::horizon::hzfs::savedata {
 
     }
 
-    Result CreateSystemSaveData(const fs::SaveDataAttribute &attribute, const fs::SaveDataCreationInfo &creation_info) {
-        KUMO_TRY(CheckAttribute(attribute));
+    static Result CreateSaveData(const fs::SaveDataAttribute &attribute, const fs::SaveDataCreationInfo &creation_info,
+                                 const fs::SaveDataMetaInfo &meta) {
+        const auto space = creation_info.space_id;
 
         fat::Volume volume;
-        KUMO_TRY(GetVolume(std::addressof(volume), creation_info.space_id));
+        KUMO_TRY(GetVolume(std::addressof(volume), space));
 
         std::shared_ptr<fs::fsa::IFileSystem> volume_fs;
         KUMO_TRY(fat::OpenVolume(std::addressof(volume_fs), volume));
@@ -126,17 +150,24 @@ namespace kumo::horizon::hzfs::savedata {
 
         auto extra_data = fs::AllocateShared<fs::SaveDataExtraData>();
         KUMO_UNLESS(extra_data != nullptr, fs::ResultAllocationMemoryFailedInFileSystemProxyImplA());
-        const Result read = ReadExtraDataImpl(extra_data.get(), volume_fs.get(), attribute);
+        const Result read = ReadExtraDataImpl(extra_data.get(), volume_fs.get(), space, attribute);
         KUMO_UNLESS(R_FAILED(read), fs::ResultPathAlreadyExists());
         if (read != fs::ResultTargetNotFound()) return read;
 
         /* Anything at the path now is the remains of a creation that did not finish. */
         char path[SavePathLengthMax];
-        MakeSavePath(path, sizeof(path), attribute);
+        MakeSavePath(path, sizeof(path), space, attribute);
         KUMO_TRY(DeleteDirectoryIfExists(volume_fs.get(), path));
 
         KUMO_TRY(CreateDirectoryIfMissing(volume_fs.get(), SaveDirectory));
         KUMO_TRY(CreateDirectoryIfMissing(volume_fs.get(), path));
+
+        if (meta.type != 0) {
+            MakeSavePath(path, sizeof(path), space, attribute, meta.type == 1 ? "meta1" : "meta2");
+            fs::Path meta_path;
+            KUMO_TRY(MakePath(std::addressof(meta_path), path));
+            KUMO_TRY(volume_fs->CreateFile(meta_path, meta.size, 0));
+        }
 
         *extra_data = {};
         extra_data->attr           = attribute;
@@ -144,12 +175,32 @@ namespace kumo::horizon::hzfs::savedata {
         extra_data->flags          = creation_info.flags;
         extra_data->available_size = creation_info.size;
         extra_data->journal_size   = creation_info.journal_size;
-        KUMO_RETURN(WriteExtraDataImpl(volume_fs.get(), attribute, *extra_data));
+        constexpr const char PendingExtraDataName[] = "extra.tmp";
+        KUMO_TRY(WriteExtraDataImpl(volume_fs.get(), space, attribute, *extra_data, PendingExtraDataName));
+
+        fs::Path pending, published;
+        MakeSavePath(path, sizeof(path), space, attribute, PendingExtraDataName);
+        KUMO_TRY(MakePath(&pending, path));
+        MakeSavePath(path, sizeof(path), space, attribute, ExtraDataName);
+        KUMO_TRY(MakePath(&published, path));
+        return volume_fs->RenameFile(pending, published);
     }
 
-    Result OpenSystemSaveData(std::shared_ptr<fs::fsa::IFileSystem> *out, fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute) {
+    Result CreateSystemSaveData(const fs::SaveDataAttribute &attribute, const fs::SaveDataCreationInfo &creation_info) {
         KUMO_TRY(CheckAttribute(attribute));
+        return CreateSaveData(attribute, creation_info, {});
+    }
 
+    Result CreateApplicationSaveData(const fs::SaveDataAttribute &attribute, const fs::SaveDataCreationInfo &creation_info,
+                                     const fs::SaveDataMetaInfo &meta) {
+        KUMO_TRY(CheckApplicationAttribute(attribute));
+        KUMO_UNLESS(creation_info.size >= 0 && creation_info.journal_size >= 0, fs::ResultInvalidSize());
+        KUMO_UNLESS(meta.type <= 2 && (meta.type != 0 || meta.size == 0), fs::ResultInvalidArgument());
+        return CreateSaveData(attribute, creation_info, meta);
+    }
+
+    static Result OpenSaveData(std::shared_ptr<fs::fsa::IFileSystem> *out, fs::SaveDataSpaceId space_id,
+                               const fs::SaveDataAttribute &attribute, bool read_only) {
         fat::Volume volume;
         KUMO_TRY(GetVolume(std::addressof(volume), space_id));
 
@@ -161,11 +212,11 @@ namespace kumo::horizon::hzfs::savedata {
         {
             auto extra_data = fs::AllocateShared<fs::SaveDataExtraData>();
             KUMO_UNLESS(extra_data != nullptr, fs::ResultAllocationMemoryFailedInFileSystemProxyImplA());
-            KUMO_TRY(ReadExtraDataImpl(extra_data.get(), volume_fs.get(), attribute));
+            KUMO_TRY(ReadExtraDataImpl(extra_data.get(), volume_fs.get(), space_id, attribute));
         }
 
         char path[SavePathLengthMax];
-        MakeSavePath(path, sizeof(path), attribute);
+        MakeSavePath(path, sizeof(path), space_id, attribute);
 
         fs::Path fs_path;
         KUMO_TRY(MakePath(std::addressof(fs_path), path));
@@ -174,11 +225,23 @@ namespace kumo::horizon::hzfs::savedata {
         KUMO_UNLESS(directory_fs != nullptr, fs::ResultAllocationMemoryFailedInFileSystemProxyImplA());
         KUMO_TRY(directory_fs->Initialize(fs_path));
 
-        return MountJournal(out, std::move(directory_fs));
+        return MountJournal(out, std::move(directory_fs), read_only);
     }
 
-    Result DeleteSystemSaveData(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute) {
+    Result OpenSystemSaveData(std::shared_ptr<fs::fsa::IFileSystem> *out, fs::SaveDataSpaceId space_id,
+                              const fs::SaveDataAttribute &attribute) {
         KUMO_TRY(CheckAttribute(attribute));
+        return OpenSaveData(out, space_id, attribute, false);
+    }
+
+    Result OpenApplicationSaveData(std::shared_ptr<fs::fsa::IFileSystem> *out, fs::SaveDataSpaceId space_id,
+                                   const fs::SaveDataAttribute &attribute, bool read_only) {
+        KUMO_TRY(CheckApplicationAttribute(attribute));
+        return OpenSaveData(out, space_id, attribute, read_only);
+    }
+
+    Result DeleteSaveData(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute) {
+        KUMO_TRY(attribute.type == fs::SaveDataType::System ? CheckAttribute(attribute) : CheckApplicationAttribute(attribute));
 
         fat::Volume volume;
         KUMO_TRY(GetVolume(std::addressof(volume), space_id));
@@ -189,7 +252,7 @@ namespace kumo::horizon::hzfs::savedata {
         std::scoped_lock lk(g_mutex);
 
         char path[SavePathLengthMax];
-        MakeSavePath(path, sizeof(path), attribute);
+        MakeSavePath(path, sizeof(path), space_id, attribute);
 
         fs::Path fs_path;
         KUMO_TRY(MakePath(std::addressof(fs_path), path));
@@ -198,7 +261,7 @@ namespace kumo::horizon::hzfs::savedata {
         /* Check before deleting anything: a recursive delete would stop at the lock file, but only after removing other files. */
         {
             char lock_path[SavePathLengthMax];
-            MakeSavePath(lock_path, sizeof(lock_path), attribute, LockFileName);
+            MakeSavePath(lock_path, sizeof(lock_path), space_id, attribute, LockFileName);
 
             fs::Path lock_fs_path;
             KUMO_TRY(MakePath(std::addressof(lock_fs_path), lock_path));
@@ -222,7 +285,7 @@ namespace kumo::horizon::hzfs::savedata {
         KUMO_TRY(fat::OpenVolume(std::addressof(volume_fs), volume));
 
         std::scoped_lock lk(g_mutex);
-        KUMO_RETURN(ReadExtraDataImpl(out, volume_fs.get(), attribute));
+        KUMO_RETURN(ReadExtraDataImpl(out, volume_fs.get(), space_id, attribute));
     }
 
     Result WriteExtraDataFlags(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute, u32 flags) {
@@ -238,10 +301,10 @@ namespace kumo::horizon::hzfs::savedata {
 
         auto extra_data = fs::AllocateShared<fs::SaveDataExtraData>();
         KUMO_UNLESS(extra_data != nullptr, fs::ResultAllocationMemoryFailedInFileSystemProxyImplA());
-        KUMO_TRY(ReadExtraDataImpl(extra_data.get(), volume_fs.get(), attribute));
+        KUMO_TRY(ReadExtraDataImpl(extra_data.get(), volume_fs.get(), space_id, attribute));
 
         extra_data->flags = flags;
-        KUMO_RETURN(WriteExtraDataImpl(volume_fs.get(), attribute, *extra_data));
+        KUMO_RETURN(WriteExtraDataImpl(volume_fs.get(), space_id, attribute, *extra_data));
     }
 
 }

@@ -1,11 +1,12 @@
 /*
- * System save data.
+ * Directory-backed save data.
  *
- * Each save data is a directory, "save/<id>", on the FAT volume of its
+ * Each save data is a directory under "/save" on the FAT volume of its
  * space (SYSTEM, USER, SAFE or the SD card), holding:
  *
  *   0/       the committed contents
  *   1/       the working copy that clients read and write
+ *   old/     the previous committed contents during publication
  *   .lock    held open while the save data is mounted
  *   extra    its fs::SaveDataExtraData (owner, flags, sizes)
  *
@@ -25,8 +26,13 @@ namespace kumo::horizon::hzfs::savedata {
     /* Mount a system save data. Fails with fs::ResultTargetNotFound if it does not exist, fs::ResultTargetLocked if it is mounted. */
     Result OpenSystemSaveData(std::shared_ptr<fs::fsa::IFileSystem> *out, fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute);
 
-    /* Delete a system save data and everything in it. */
-    Result DeleteSystemSaveData(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute);
+    Result CreateApplicationSaveData(const fs::SaveDataAttribute &attribute, const fs::SaveDataCreationInfo &creation_info,
+                                     const fs::SaveDataMetaInfo &meta);
+    Result OpenApplicationSaveData(std::shared_ptr<fs::fsa::IFileSystem> *out, fs::SaveDataSpaceId space_id,
+                                   const fs::SaveDataAttribute &attribute, bool read_only);
+
+    /* Delete a save data and everything in it. */
+    Result DeleteSaveData(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute);
 
     Result ReadExtraData(fs::SaveDataExtraData *out, fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute);
 

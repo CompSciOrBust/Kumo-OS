@@ -141,6 +141,13 @@ struct SaveDataCreationInfo {
 };
 static_assert(sizeof(SaveDataCreationInfo) == 0x40);
 
+struct SaveDataMetaInfo {
+    u32 size;
+    u8 type;
+    u8 reserved[0xB];
+};
+static_assert(sizeof(SaveDataMetaInfo) == 0x10);
+
 struct SaveDataAttribute {
     static constexpr size_t WireBytes = 0x40;
     ncm::ProgramId program_id;

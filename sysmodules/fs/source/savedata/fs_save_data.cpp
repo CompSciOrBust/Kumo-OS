@@ -373,17 +373,8 @@ namespace kumo::horizon::hzfs::savedata {
         return 0;
     }
 
-    Result DeleteSaveData(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute) {
-        KUMO_TRY(attribute.type == fs::SaveDataType::System ? CheckAttribute(attribute) : CheckApplicationAttribute(attribute));
-
-        fat::Volume volume;
-        KUMO_TRY(GetVolume(std::addressof(volume), space_id));
-
-        std::shared_ptr<fs::fsa::IFileSystem> volume_fs;
-        KUMO_TRY(fat::OpenVolume(std::addressof(volume_fs), volume));
-
-        std::scoped_lock lk(g_mutex);
-
+    static Result DeleteSaveDataImpl(fs::fsa::IFileSystem *volume_fs, fs::SaveDataSpaceId space_id,
+                                     const fs::SaveDataAttribute &attribute) {
         char path[SavePathLengthMax];
         MakeSavePath(path, sizeof(path), space_id, attribute);
 
@@ -406,6 +397,19 @@ namespace kumo::horizon::hzfs::savedata {
 
         { const Result rc = volume_fs->DeleteDirectoryRecursively(fs_path); KUMO_TRY(rc == fs::ResultPathNotFound() ? fs::ResultTargetNotFound() : rc); }
         KUMO_SUCCEED();
+    }
+    Result DeleteSaveData(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute) {
+        KUMO_TRY(attribute.type == fs::SaveDataType::System ? CheckAttribute(attribute) : CheckApplicationAttribute(attribute));
+
+        fat::Volume volume;
+        KUMO_TRY(GetVolume(std::addressof(volume), space_id));
+
+        std::shared_ptr<fs::fsa::IFileSystem> volume_fs;
+        KUMO_TRY(fat::OpenVolume(std::addressof(volume_fs), volume));
+
+        std::scoped_lock lk(g_mutex);
+
+        return DeleteSaveDataImpl(volume_fs.get(), space_id, attribute);
     }
 
     Result ListSaveData(std::vector<fs::SaveDataInfo> &out, std::optional<fs::SaveDataSpaceId> space,
@@ -445,23 +449,43 @@ namespace kumo::horizon::hzfs::savedata {
         KUMO_RETURN(ReadExtraDataImpl(out, volume_fs.get(), space_id, attribute));
     }
 
-    Result WriteExtraDataFlags(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute, u32 flags) {
-        KUMO_TRY(CheckAttribute(attribute));
+    static Result ResolveSaveId(fs::SaveDataAttribute *out, fs::SaveDataSpaceId space, u64 id) {
+        std::vector<fs::SaveDataInfo> entries;
+        try {
+            KUMO_TRY(ListSpace(entries, space, nullptr, false));
+        } catch (const std::bad_alloc &) {
+            return fs::ResultAllocationMemoryFailed();
+        }
+        bool found = false;
+        for (const auto &info : entries) {
+            if (info.id != id)
+                continue;
+            KUMO_UNLESS(!found, fs::ResultInvalidArgument());
+            *out = {info.program_id, info.user_id, info.system_save_data_id, info.type, info.rank, info.index};
+            found = true;
+        }
+        KUMO_UNLESS(found, fs::ResultTargetNotFound());
+        return 0;
+    }
 
+    Result OperateSaveDataById(fs::SaveDataSpaceId space, u64 id, fs::SaveDataExtraData *out, const u32 *flags) {
         fat::Volume volume;
-        KUMO_TRY(GetVolume(std::addressof(volume), space_id));
-
+        KUMO_TRY(GetVolume(&volume, space));
         std::shared_ptr<fs::fsa::IFileSystem> volume_fs;
-        KUMO_TRY(fat::OpenVolume(std::addressof(volume_fs), volume));
+        KUMO_TRY(fat::OpenVolume(&volume_fs, volume));
+        std::scoped_lock lock(g_mutex);
 
-        std::scoped_lock lk(g_mutex);
+        fs::SaveDataAttribute attribute{};
+        KUMO_TRY(ResolveSaveId(&attribute, space, id));
+        if (out)
+            return ReadExtraDataImpl(out, volume_fs.get(), space, attribute);
+        if (!flags)
+            return DeleteSaveDataImpl(volume_fs.get(), space, attribute);
 
-        auto extra_data = fs::AllocateShared<fs::SaveDataExtraData>();
-        KUMO_UNLESS(extra_data != nullptr, fs::ResultAllocationMemoryFailedInFileSystemProxyImplA());
-        KUMO_TRY(ReadExtraDataImpl(extra_data.get(), volume_fs.get(), space_id, attribute));
-
-        extra_data->flags = flags;
-        KUMO_RETURN(WriteExtraDataImpl(volume_fs.get(), space_id, attribute, *extra_data));
+        fs::SaveDataExtraData extra{};
+        KUMO_TRY(ReadExtraDataImpl(&extra, volume_fs.get(), space, attribute));
+        extra.flags = *flags;
+        return WriteExtraDataImpl(volume_fs.get(), space, attribute, extra);
     }
 
 }

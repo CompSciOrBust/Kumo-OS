@@ -299,8 +299,7 @@ class Proxy final : public ServiceObject {
                         }>(23),
             MakeCommand<Proxy, SaveKey, NoData, 0, 0,
                         [](Proxy &, const SaveKey &in, NoData &, auto &) {
-                            return savedata::DeleteSaveData(in.space,
-                                                                  savedata::MakeSystemSaveDataAttribute(in.id));
+                            return savedata::OperateSaveDataById(in.space, in.id, nullptr, nullptr);
                         }>(25),
             MakeCommand<Proxy, NoData, NoData, 0, 0,
                         [](Proxy &, const NoData &, NoData &, auto &) { return CheckSdCard(); }>(26),
@@ -325,8 +324,13 @@ class Proxy final : public ServiceObject {
                         }>(52),
             OpenApplicationSave<true>(53),
             MakeCommand<Proxy, SaveKey, NoData, 0, 1,
-                        [](Proxy &, const SaveKey &in, NoData &, auto &args) {
-                            return ReadExtra(args.Out(0), in.space, savedata::MakeSystemSaveDataAttribute(in.id));
+                        [](Proxy &, const SaveKey &in, NoData &, auto &args) -> Result {
+                            const auto buffer = args.Out(0);
+                            KUMO_UNLESS(buffer.GetSize() == sizeof(SaveDataExtraData), ResultInvalidArgument());
+                            SaveDataExtraData data{};
+                            KUMO_TRY(savedata::OperateSaveDataById(in.space, in.id, &data, nullptr));
+                            std::memcpy(buffer.GetPointer(), &data, sizeof(data));
+                            return 0;
                         }>(57, Mapped),
             MakeCommand<Proxy, u64, NoData, 0, 1,
                         [](Proxy &, u64 id, NoData &, auto &args) {
@@ -339,8 +343,7 @@ class Proxy final : public ServiceObject {
                             u32 flags;
                             std::memcpy(&flags, buffer.GetPointer() + offsetof(SaveDataExtraData, flags),
                                         sizeof(flags));
-                            return savedata::WriteExtraDataFlags(in.space, savedata::MakeSystemSaveDataAttribute(in.id),
-                                                                 flags);
+                            return savedata::OperateSaveDataById(in.space, in.id, nullptr, &flags);
                         }>(59, Mapped),
             MakeCommand<Proxy, NoData, NoData, 0, 0,
                         [](Proxy &, const NoData &, NoData &, auto &args) {

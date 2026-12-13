@@ -44,8 +44,7 @@ namespace kumo::horizon::hzfs::savedata {
     Result ListSaveData(std::vector<fs::SaveDataInfo> &out, std::optional<fs::SaveDataSpaceId> space,
                         const fs::SaveDataFilter *filter = nullptr);
 
-    /* Only the flags can be changed after creation. */
-    Result WriteExtraDataFlags(fs::SaveDataSpaceId space_id, const fs::SaveDataAttribute &attribute, u32 flags);
+    Result OperateSaveDataById(fs::SaveDataSpaceId space, u64 id, fs::SaveDataExtraData *out, const u32 *flags);
 
     /* The attribute of the system save data with this ID that belongs to no user. */
     constexpr fs::SaveDataAttribute MakeSystemSaveDataAttribute(u64 save_data_id) {

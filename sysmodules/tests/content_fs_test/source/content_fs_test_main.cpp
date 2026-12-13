@@ -157,7 +157,7 @@ void TestSave() {
     rc = OpenSave(&fs); Check("deleted save is not found", kumo::IsResult(rc, MAKERESULT(2, 1002)), rc); if (R_SUCCEEDED(rc)) fsFsClose(&fs);
 }
 
-void TestApplicationSaveQueries(const FsSaveDataAttribute &attribute, FsSaveDataSpaceId space) {
+u64 TestApplicationSaveQueries(const FsSaveDataAttribute &attribute, FsSaveDataSpaceId space) {
     const struct {
         u8 space;
         u8 pad[7];
@@ -221,6 +221,19 @@ void TestApplicationSaveQueries(const FsSaveDataAttribute &attribute, FsSaveData
         .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_Out },
         .buffers = { { &info, sizeof(info) } });
     Check("no match for a different user", R_SUCCEEDED(rc) && count == 0, rc);
+    if (enumerated_id != 0) {
+        FsSaveDataExtraData by_id{};
+        rc = fsReadSaveDataFileSystemExtraDataBySaveDataSpaceId(&by_id, sizeof(by_id), space, enumerated_id);
+        Check("read application metadata by enumerated ID",
+              R_SUCCEEDED(rc) && by_id.attr.application_id == Program, rc);
+        by_id.flags = FsSaveDataFlags_KeepAfterResettingSystemSaveData;
+        rc = fsWriteSaveDataFileSystemExtraData(&by_id, sizeof(by_id), space, enumerated_id);
+        Check("write application flags by enumerated ID", R_SUCCEEDED(rc), rc);
+        FsSaveDataExtraData updated{};
+        rc = fsReadSaveDataFileSystemExtraDataBySaveDataSpaceId(&updated, sizeof(updated), space, enumerated_id);
+        Check("read application flags after update", R_SUCCEEDED(rc) && updated.flags == by_id.flags, rc);
+    }
+    return enumerated_id;
 }
 
 void TestSaveMetaFile(FsSaveDataSpaceId space, const FsSaveDataAttribute &attribute, const FsSaveDataMetaInfo &meta) {
@@ -295,11 +308,10 @@ void TestApplicationSave() {
     Check("create application save", R_SUCCEEDED(rc), rc);
     if (R_FAILED(rc)) return;
     kumo::ScopeExit cleanup([&] {
-        const Result result = fsDeleteSaveDataFileSystemBySaveDataAttribute(space, &attribute);
-        Check("delete application save by attribute", R_SUCCEEDED(result), result);
+        (void)fsDeleteSaveDataFileSystemBySaveDataAttribute(space, &attribute);
     });
 
-    TestApplicationSaveQueries(attribute, space);
+    const u64 id = TestApplicationSaveQueries(attribute, space);
     TestSaveMetaFile(space, attribute, meta);
 
     rc = fsCreateSaveDataFileSystem(&attribute, &creation, &meta);
@@ -343,6 +355,11 @@ void TestApplicationSave() {
     rc = fsFsCommit(&fs);
     Check("read-only commit succeeds", R_SUCCEEDED(rc), rc);
     fsFsClose(&fs);
+    rc = fsDeleteSaveDataFileSystemBySaveDataSpaceId(space, id);
+    Check("delete application save by enumerated ID", id != 0 && R_SUCCEEDED(rc), rc);
+    rc = fsOpen_SaveData(&fs, Program, user);
+    Check("application save is absent after deletion by ID", kumo::IsResult(rc, MAKERESULT(2, 1002)), rc);
+    if (R_SUCCEEDED(rc)) fsFsClose(&fs);
 }
 }
 extern "C" {

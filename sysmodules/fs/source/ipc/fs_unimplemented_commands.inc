@@ -7,7 +7,6 @@ constexpr UnimplementedCommand UnimplementedProxyCommands[] = {
     {24, 0, UINT32_MAX}, // RegisterSaveDataFileSystemAtomicDeletion
     {30, 0, UINT32_MAX}, // OpenGameCardStorage
     {31, 0, UINT32_MAX}, // OpenGameCardFileSystem
-    {32, MAKEHOSVERSION(3, 0, 0), UINT32_MAX}, // ExtendSaveDataFileSystem
     {33, MAKEHOSVERSION(5, 0, 0), UINT32_MAX}, // DeleteCacheStorage
     {34, MAKEHOSVERSION(5, 0, 0), UINT32_MAX}, // GetCacheStorageSize
     {35, MAKEHOSVERSION(6, 0, 0), UINT32_MAX}, // CreateSaveDataFileSystemWithHashSalt

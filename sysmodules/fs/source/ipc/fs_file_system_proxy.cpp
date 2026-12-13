@@ -44,6 +44,14 @@ struct SaveKey {
     u8 pad[7];
     u64 id;
 };
+struct ExtendSave {
+    static constexpr size_t WireBytes = 0x20;
+    SaveKey key;
+    s64 data_size;
+    s64 journal_size;
+};
+static_assert(sizeof(ExtendSave) == ExtendSave::WireBytes);
+
 struct SaveAttributeRequest {
     static constexpr size_t WireBytes = 0x48;
     SaveDataSpaceId space;
@@ -322,6 +330,10 @@ class Proxy final : public ServiceObject {
                                 KUMO_TRY(self.ResolveApplication(attribute));
                             return savedata::DeleteSaveData(in.space, attribute);
                         }>(28),
+            MakeCommand<Proxy, ExtendSave, NoData, 0, 0,
+                        [](Proxy &, const ExtendSave &in, NoData &, auto &) {
+                            return savedata::ExtendSaveData(in.key.space, in.key.id, in.data_size, in.journal_size);
+                        }>(32),
             OpenApplicationSave<false>(51),
             MakeCommand<Proxy, SaveAttributeRequest, NoData, 0, 0,
                         [](Proxy &, const SaveAttributeRequest &in, NoData &, auto &args) -> Result {
@@ -442,6 +454,7 @@ class Proxy final : public ServiceObject {
             if (hosversionBefore(4, 0, 0))
                 return false;
             break;
+        case 32:
         case 57:
         case 201:
             if (hosversionBefore(3, 0, 0))

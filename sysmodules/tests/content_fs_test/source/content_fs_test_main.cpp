@@ -287,6 +287,83 @@ void TestSaveMetaFile(FsSaveDataSpaceId space, const FsSaveDataAttribute &attrib
           R_SUCCEEDED(rc) && count == sizeof(readback) && std::memcmp(readback, contents, sizeof(readback)) == 0, rc);
 }
 
+void TestSaveCapacity(FsSaveDataSpaceId space, const FsSaveDataAttribute &attribute, u64 id, s64 committed_size) {
+    constexpr s64 initial = 0x10000, extended = 0x20000;
+    FsFileSystem fs{};
+    Result rc = fsOpenSaveDataFileSystem(&fs, space, &attribute);
+    Check("mount application save to check capacity", R_SUCCEEDED(rc), rc);
+    if (R_FAILED(rc)) return;
+    {
+        kumo::ScopeExit close([&] { fsFsClose(&fs); });
+        s64 total = 0, free = 0;
+        rc = fsFsGetTotalSpace(&fs, Path("/"), &total);
+        if (R_SUCCEEDED(rc)) rc = fsFsGetFreeSpace(&fs, Path("/"), &free);
+        const s64 remaining = initial - committed_size;
+        Check("save reports its own limit and remaining bytes",
+              R_SUCCEEDED(rc) && total == initial && free == remaining, rc);
+
+        rc = fsFsCreateFile(&fs, Path("/too-big"), remaining + 1, 0);
+        Check("create refuses to exceed the total save limit", kumo::IsResult(rc, MAKERESULT(2, 30)), rc);
+
+        rc = fsFsCreateDirectory(&fs, Path("/budget"));
+        if (R_SUCCEEDED(rc)) rc = fsFsCreateFile(&fs, Path("/budget/file"), remaining - 4, 0);
+        Check("allocate space within the save limit", R_SUCCEEDED(rc), rc);
+        if (R_FAILED(rc)) return;
+
+        FsFile file{};
+        rc = fsFsOpenFile(&fs, Path("/budget/file"), FsOpenMode_Write | FsOpenMode_Append, &file);
+        Check("open quota test file", R_SUCCEEDED(rc), rc);
+        if (R_FAILED(rc)) return;
+        rc = fsFileWrite(&file, remaining - 4, "abcde", 5, FsWriteOption_None);
+        Check("append beyond save limit fails", kumo::IsResult(rc, MAKERESULT(2, 30)), rc);
+        rc = fsFileWrite(&file, remaining - 4, "abcd", 4, FsWriteOption_None);
+        if (R_SUCCEEDED(rc)) rc = fsFsGetFreeSpace(&fs, Path("/"), &free);
+        Check("append to the limit consumes the last free bytes", R_SUCCEEDED(rc) && free == 0, rc);
+        rc = fsFileSetSize(&file, remaining + 1);
+        Check("SetSize beyond save limit fails", kumo::IsResult(rc, MAKERESULT(2, 30)), rc);
+        rc = fsFileSetSize(&file, 8);
+        if (R_SUCCEEDED(rc)) rc = fsFsGetFreeSpace(&fs, Path("/"), &free);
+        Check("truncating a file returns capacity", R_SUCCEEDED(rc) && free == remaining - 8, rc);
+        fsFileClose(&file);
+
+        rc = fsFsDeleteDirectoryRecursively(&fs, Path("/budget"));
+        if (R_SUCCEEDED(rc)) rc = fsFsGetFreeSpace(&fs, Path("/"), &free);
+        Check("recursive delete returns the subtree's capacity", R_SUCCEEDED(rc) && free == remaining, rc);
+        rc = fsExtendSaveDataFileSystem(space, id, extended, extended);
+        Check("mounted save cannot be extended", kumo::IsResult(rc, MAKERESULT(2, 7)), rc);
+    }
+
+    rc = fsExtendSaveDataFileSystem(space, id, initial - 1, initial);
+    Check("extend refuses to shrink an existing save", kumo::IsResult(rc, MAKERESULT(2, 6062)), rc);
+    rc = fsExtendSaveDataFileSystem(space, id, extended, extended);
+    Check("extend application save by its enumerated ID", R_SUCCEEDED(rc), rc);
+    if (R_FAILED(rc)) return;
+    rc = fsExtendSaveDataFileSystem(space, id, extended, extended);
+    Check("repeating the same extension succeeds", R_SUCCEEDED(rc), rc);
+
+    rc = fsOpenSaveDataFileSystem(&fs, space, &attribute);
+    Check("remount the extended save", R_SUCCEEDED(rc), rc);
+    if (R_FAILED(rc)) return;
+    {
+        kumo::ScopeExit close([&] { fsFsClose(&fs); });
+        s64 total = 0;
+        rc = fsFsGetTotalSpace(&fs, Path("/"), &total);
+        if (R_SUCCEEDED(rc)) rc = fsFsCreateFile(&fs, Path("/grown"), initial + 1, 0);
+        if (R_SUCCEEDED(rc)) rc = fsFsCommit(&fs);
+        Check("extended save commits a file larger than the old limit",
+              R_SUCCEEDED(rc) && total == extended, rc);
+    }
+
+    rc = fsOpenReadOnlySaveDataFileSystem(&fs, space, &attribute);
+    Check("open the extended save read-only", R_SUCCEEDED(rc), rc);
+    if (R_FAILED(rc)) return;
+    kumo::ScopeExit close([&] { fsFsClose(&fs); });
+    s64 free = 0;
+    rc = fsFsGetFreeSpace(&fs, Path("/"), &free);
+    Check("quota is recomputed from committed data on mount",
+          R_SUCCEEDED(rc) && free == extended - initial - 1 - committed_size, rc);
+}
+
 void TestApplicationSave() {
     constexpr auto space = FsSaveDataSpaceId_User;
     constexpr AccountUid user{{1, 2}}, other_user{{2, 1}};
@@ -355,6 +432,8 @@ void TestApplicationSave() {
     rc = fsFsCommit(&fs);
     Check("read-only commit succeeds", R_SUCCEEDED(rc), rc);
     fsFsClose(&fs);
+    TestSaveCapacity(space, attribute, id, sizeof(data));
+
     rc = fsDeleteSaveDataFileSystemBySaveDataSpaceId(space, id);
     Check("delete application save by enumerated ID", id != 0 && R_SUCCEEDED(rc), rc);
     rc = fsOpen_SaveData(&fs, Program, user);

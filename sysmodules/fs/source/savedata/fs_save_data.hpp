@@ -13,7 +13,7 @@
  * Commit copies the working directory via the staging directory (_/) and
  * publishes it by renaming the staging directory to 0/.
  *
- * The size limits a save data is created with are recorded but not enforced.
+ * File sizes count toward the configured data capacity. Journal copies use the backing volume.
  */
 #pragma once
 #include "fs_filesystem.hpp"
@@ -44,6 +44,7 @@ namespace kumo::horizon::hzfs::savedata {
     Result ListSaveData(std::vector<fs::SaveDataInfo> &out, std::optional<fs::SaveDataSpaceId> space,
                         const fs::SaveDataFilter *filter = nullptr);
 
+    Result ExtendSaveData(fs::SaveDataSpaceId space, u64 id, s64 data_size, s64 journal_size);
     Result OperateSaveDataById(fs::SaveDataSpaceId space, u64 id, fs::SaveDataExtraData *out, const u32 *flags);
 
     /* The attribute of the system save data with this ID that belongs to no user. */

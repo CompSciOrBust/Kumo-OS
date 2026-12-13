@@ -60,6 +60,56 @@ void TestStorage() {
     rc = fsOpenContentStorageFileSystem(&fs, FsContentStorageId_System0);
     Check("System0 content storage is absent", R_FAILED(rc), rc); if (R_SUCCEEDED(rc)) fsFsClose(&fs);
 }
+
+void TestProgramIdByPath() {
+    if (hosversionBefore(17, 0, 0)) return;
+
+    FsFileSystem fs{};
+    Result rc = fsOpenContentStorageFileSystem(&fs, FsContentStorageId_System);
+    Check("open system content to look up NCA program IDs", R_SUCCEEDED(rc), rc);
+    if (R_FAILED(rc)) return;
+    kumo::ScopeExit close_fs([&] { fsFsClose(&fs); });
+
+    FsDir dir{};
+    rc = fsFsOpenDirectory(&fs, Path("/registered"), FsDirOpenMode_ReadFiles, &dir);
+    Check("open registered NCA directory for program ID lookup", R_SUCCEEDED(rc), rc);
+    if (R_FAILED(rc)) return;
+    kumo::ScopeExit close_dir([&] { fsDirClose(&dir); });
+
+    int program_files = 0, damaged_files = 0;
+    for (;;) {
+        FsDirectoryEntry entry{};
+        s64 count = 0;
+        rc = fsDirRead(&dir, &count, 1, &entry);
+        if (R_FAILED(rc) || count == 0) break;
+
+        char path[FS_MAX_PATH];
+        const int length = std::snprintf(path, sizeof(path), "@SystemContent://registered/%s", entry.name);
+        if (length < 0 || static_cast<size_t>(length) >= sizeof(path)) break;
+
+        u64 id = 0;
+        rc = fsGetProgramId(&id, path, FsContentAttributes_All);
+        if (R_FAILED(rc)) break;
+        program_files += id == Program;
+        damaged_files += id == Damaged;
+    }
+    Check("read the header IDs from all installed Program and Meta NCAs",
+          R_SUCCEEDED(rc) && program_files == 2 && damaged_files == 2, rc);
+
+    u64 id = 0;
+    rc = fsGetProgramId(&id, "@SystemContent:/registered/does-not-exist.nca", FsContentAttributes_None);
+    Check("missing NCA path returns PathNotFound", kumo::IsResult(rc, MAKERESULT(2, 1)), rc);
+
+    constexpr char InvalidArchive[] = "/program-id-invalid.nca";
+    rc = Write(&fs, InvalidArchive, "not an NCA", 10);
+    Check("create malformed archive for program ID lookup", R_SUCCEEDED(rc), rc);
+    if (R_SUCCEEDED(rc)) {
+        kumo::ScopeExit cleanup([&] { (void)fsFsDeleteFile(&fs, Path(InvalidArchive)); });
+        rc = fsGetProgramId(&id, "@SystemContent:/program-id-invalid.nca", FsContentAttributes_None);
+        Check("program ID lookup rejects a malformed NCA", kumo::IsResult(rc, MAKERESULT(2, 4528)), rc);
+    }
+}
+
 void TestCode() {
     FsFileSystem code{}; FsCodeInfo info{};
     Result rc = fsldrOpenCodeFileSystem(&info, Program, NcmStorageId_BuiltInSystem, Path("/"), FsContentAttributes_None, &code);
@@ -451,7 +501,7 @@ void __libnx_exit(int) { for (;;) svcSleepThread(1000000000); }
 int main(int, char **) {
     Log("[content_fs_test] starting\n");
     Result rc = fsInitialize(); Check("initialize FS", R_SUCCEEDED(rc), rc);
-    if (R_SUCCEEDED(rc)) { TestStorage(); rc = fsldrInitialize(); Check("initialize loader FS", R_SUCCEEDED(rc), rc); if (R_SUCCEEDED(rc)) { TestCode(); fsldrExit(); } TestSave(); TestApplicationSave(); }
+    if (R_SUCCEEDED(rc)) { TestStorage(); TestProgramIdByPath(); rc = fsldrInitialize(); Check("initialize loader FS", R_SUCCEEDED(rc), rc); if (R_SUCCEEDED(rc)) { TestCode(); fsldrExit(); } TestSave(); TestApplicationSave(); }
     Log("[content_fs_test] done: %d checks, %d failure(s)\n", checks, failures);
     for (;;) svcSleepThread(60000000000LL);
 }

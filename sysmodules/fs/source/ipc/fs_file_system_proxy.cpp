@@ -442,6 +442,13 @@ class Proxy final : public ServiceObject {
                         [](Proxy &, const NoData &, NoData &, auto &args) {
                             return ReturnObject<DeviceOperator>(args.reply);
                         }>(400),
+            MakeCommand<Proxy, u8, u64, 1, 0,
+                        [](Proxy &, u8 attributes, u64 &out, auto &args) -> Result {
+                            KUMO_UNLESS((attributes & ~FsContentAttributes_All) == 0, ResultInvalidArgument());
+                            std::string_view path;
+                            KUMO_TRY(DecodePath(args.In(0), path));
+                            return content::GetProgramIdByPath(&out, path.data());
+                        }>(618, PathBuffer),
             MakeCommand<Proxy, NoData, NoData, 0, 0,
                         [](Proxy &, const NoData &, NoData &, auto &) -> Result { return 0; }>(1003),
         });
@@ -478,6 +485,10 @@ class Proxy final : public ServiceObject {
             break;
         case 69:
             if (hosversionBefore(8, 0, 0))
+                return false;
+            break;
+        case 618:
+            if (hosversionBefore(17, 0, 0))
                 return false;
             break;
         case 1003:

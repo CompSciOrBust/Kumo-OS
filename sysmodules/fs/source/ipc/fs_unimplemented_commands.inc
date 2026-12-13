@@ -57,7 +57,6 @@ constexpr UnimplementedCommand UnimplementedProxyCommands[] = {
     {615, MAKEHOSVERSION(5, 0, 0), UINT32_MAX}, // QuerySaveDataInternalStorageTotalSize
     {616, MAKEHOSVERSION(6, 0, 0), UINT32_MAX}, // GetSaveDataCommitId
     {617, MAKEHOSVERSION(7, 0, 0), UINT32_MAX}, // UnregisterExternalKey
-    {618, MAKEHOSVERSION(17, 0, 0), UINT32_MAX}, // GetProgramId
     {620, MAKEHOSVERSION(2, 0, 0), UINT32_MAX}, // SetSdCardEncryptionSeed
     {630, MAKEHOSVERSION(4, 0, 0), UINT32_MAX}, // SetSdCardAccessibility
     {631, MAKEHOSVERSION(4, 0, 0), UINT32_MAX}, // IsSdCardAccessible

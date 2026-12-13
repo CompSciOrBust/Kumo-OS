@@ -278,6 +278,18 @@ namespace kumo::horizon::hzfs::content {
         KUMO_RETURN(nca::OpenSectionFileSystem(out, std::move(reader), section));
     }
 
+    Result GetProgramIdByPath(u64 *out, const char *path) {
+        std::shared_ptr<fs::fsa::IFileSystem> base_fs;
+        const char *content_path;
+        KUMO_TRY(ParseMountName(&base_fs, &content_path, path));
+        KUMO_UNLESS(HasSuffix(content_path, NcaExtension), fs::ResultPathNotFound());
+
+        std::shared_ptr<nca::Reader> reader;
+        KUMO_TRY(nca::OpenReader(&reader, std::move(base_fs), content_path));
+        *out = reader->archive.ProgramId();
+        return 0;
+    }
+
     static Result SearchRegisteredContent(std::shared_ptr<nca::Reader> *out, ContentType type, u64 id,
                                           ncm::StorageId storage_id) {
         /* Without ncm there is no database to ask, so look at the content itself. */

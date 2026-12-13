@@ -21,6 +21,9 @@ namespace kumo::horizon::hzfs::content {
      */
     Result OpenFileSystemByPath(std::shared_ptr<fs::fsa::IFileSystem> *out, const char *path, fs::impl::FileSystemProxyType type, u64 program_id);
 
+    /* Read the program ID from the header of a plaintext NCA at a content path. */
+    Result GetProgramIdByPath(u64 *out, const char *path);
+
     /*
      * Open the code filesystem (main, main.npdm, ...) of a program, locating its
      * NCA through ncm's location resolver, or by searching the content storage

@@ -34,7 +34,8 @@ Result FetchOutput(Result (*connect)(Service &), void *buffer, size_t capacity,
 
 Result cloudMetadataGetField(CloudMetadataField field, void *buffer, size_t capacity,
                              CloudMetadataOutput *out) {
-    if (field < CloudMetadataInstanceId || field > CloudMetadataPrivateIpv4)
+    static_assert(CloudMetadataInstanceType == static_cast<int>(Field::InstanceType));
+    if (field < CloudMetadataInstanceId || field > CloudMetadataInstanceType)
         return BadInput;
     return FetchOutput(client::Connect, buffer, capacity, out, [field](auto &session, auto *data,
                                                                        auto size, auto &reply) {

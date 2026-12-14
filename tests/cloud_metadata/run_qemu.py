@@ -54,7 +54,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             document = (
                 b'{"instanceId":"i-test","region":"eu-west-2",'
-                b'"availabilityZone":"eu-west-2a","privateIp":"10.2.3.4"}'
+                b'"availabilityZone":"eu-west-2a","privateIp":"10.2.3.4","instanceType":"t4g.medium"}'
             )
             self.reply(200, document)
             return
@@ -109,6 +109,7 @@ class Handler(BaseHTTPRequestHandler):
             "/computeMetadata/v1/instance/zone": b"projects/123/zones/europe-west2-a",
             "/computeMetadata/v1/instance/id": b"123456789",
             "/computeMetadata/v1/instance/name": b"test-vm",
+            "/computeMetadata/v1/instance/machine-type": b"projects/123/machineTypes/t2a-standard-4",
             "/computeMetadata/v1/instance/attributes/UPLOADS_BUCKET": b"test-bucket",
             "/computeMetadata/v1/instance/network-interfaces/0/ip": b"10.1.2.3",
         }

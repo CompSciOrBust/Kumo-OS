@@ -67,7 +67,7 @@ int main() {
     }
 
     Protocol protocol{};
-    if (R_FAILED(client::GetProtocol(service, protocol)) || protocol.major != 1 ||
+    if (R_FAILED(client::GetProtocol(service, protocol)) || protocol.major != 1 || protocol.minor != 1 ||
         protocol.capabilities != CapabilityInstanceFields) {
         log("[cloud_test] FAIL protocol\n");
         ++failures;
@@ -117,12 +117,20 @@ int main() {
         };
 
         for (const auto &item : {Check{CloudMetadataInstanceId, "123456789"}, Check{CloudMetadataInstanceName, "test-vm"},
-                                 Check{CloudMetadataPrivateIpv4, "10.1.2.3"}}) {
+                                 Check{CloudMetadataPrivateIpv4, "10.1.2.3"},
+                                 Check{CloudMetadataInstanceType, "t2a-standard-4"}}) {
             rc = cloudMetadataGetField(item.field, buf, sizeof(buf), &out);
             if (R_FAILED(rc) || std::string_view(buf, out.bytes_written) != item.expected) {
                 log("[cloud_test] FAIL field\n");
                 ++failures;
             }
+        }
+
+        rc = cloudMetadataGetField(CloudMetadataInstanceType, buf, 1, &out);
+        if (rc != CLOUD_METADATA_RESULT_BUFFER_TOO_SMALL || out.bytes_written != 0 ||
+            out.required_bytes != std::string_view("t2a-standard-4").size()) {
+            log("[cloud_test] FAIL instance type small buffer\n");
+            ++failures;
         }
 
         rc = cloudMetadataGetField(CloudMetadataZone, buf, sizeof(buf), &out);
@@ -167,7 +175,8 @@ int main() {
 
         for (const auto &item : {Check{CloudMetadataInstanceId, "i-test"},
                                  Check{CloudMetadataInstanceName, "aws-test-vm"}, Check{CloudMetadataZone, "eu-west-2a"},
-                                 Check{CloudMetadataRegion, "eu-west-2"}, Check{CloudMetadataPrivateIpv4, "10.2.3.4"}}) {
+                                 Check{CloudMetadataRegion, "eu-west-2"}, Check{CloudMetadataPrivateIpv4, "10.2.3.4"},
+                                 Check{CloudMetadataInstanceType, "t4g.medium"}}) {
             rc = cloudMetadataGetField(item.field, b, sizeof(b), &out);
             if (R_FAILED(rc) || std::string_view(b, out.bytes_written) != item.expected) {
                 log("[cloud_test] FAIL aws field\n");

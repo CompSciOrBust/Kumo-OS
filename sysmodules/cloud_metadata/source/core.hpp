@@ -25,7 +25,7 @@ class Core {
     Provider provider_ = Provider::Other;
     Detection detection_ = Detection::Pending;
 
-    CachedField fields_[5];
+    CachedField fields_[static_cast<std::size_t>(Field::Count)];
     std::string token_;
     std::uint64_t refresh_at_ = 0;
 

@@ -191,7 +191,7 @@ Error Core::GetSetting(std::string_view key, std::string &out) {
 
 Error Core::GetField(Field field, std::string &out) {
     const auto field_index = static_cast<unsigned>(field);
-    if (field_index >= 5)
+    if (field_index >= static_cast<unsigned>(Field::Count))
         return Error::InvalidArgument;
     Provider provider;
     {
@@ -230,13 +230,16 @@ Error Core::GetField(Field field, std::string &out) {
             if (response.status != 200)
                 return MapHttpStatus(response.status);
             static constexpr const char *keys[] = {"instanceId", "", "availabilityZone", "region",
-                                                   "privateIp"};
+                                                   "privateIp", "instanceType"};
+            static_assert(std::size(keys) == static_cast<unsigned>(Field::Count));
             rapidjson::Document doc;
             if (!ParseJsonObject(response.body, doc) || !ReadStringField(doc, keys[field_index], value, 1024))
                 return Error::InvalidResponse;
         }
     } else {
-        static constexpr const char *paths[] = {"id", "name", "zone", "zone", "network-interfaces/0/ip"};
+        static constexpr const char *paths[] = {"id", "name", "zone", "zone",
+                                                "network-interfaces/0/ip", "machine-type"};
+        static_assert(std::size(paths) == static_cast<unsigned>(Field::Count));
         if (!ReadGoogleMetadata(response, std::string("/computeMetadata/v1/instance/") + paths[field_index],
                                 4096))
             return Error::Unavailable;
@@ -249,7 +252,11 @@ Error Core::GetField(Field field, std::string &out) {
                 return Error::InvalidResponse;
             value = value.substr(slash + 1);
         }
-        if (field == Field::Region) {
+        if (field == Field::InstanceType) {
+            // Return the short type name, as vm:use does for GCE.
+            if (const auto slash = value.find_last_of('/'); slash != std::string::npos)
+                value.erase(0, slash + 1);
+        } else if (field == Field::Region) {
             auto pos = value.find_last_of('-');
             if (pos == std::string::npos || pos + 2 != value.size() || value.back() < 'a' ||
                 value.back() > 'z')
@@ -258,6 +265,9 @@ Error Core::GetField(Field field, std::string &out) {
         }
     }
     if (!IsValidMetadataText(value))
+        return Error::InvalidResponse;
+    // Match the length accepted by vm:use's NUL-terminated machine_type.
+    if (field == Field::InstanceType && value.size() >= 128)
         return Error::InvalidResponse;
     if (field == Field::PrivateIpv4) {
         in_addr addr{};

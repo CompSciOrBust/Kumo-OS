@@ -31,7 +31,7 @@ enum class Provider : std::uint32_t { Other, Gcp, Aws };
 
 enum class Detection : std::uint32_t { Pending, Detected, Inconclusive };
 
-enum class Field : std::uint32_t { InstanceId, InstanceName, Zone, Region, PrivateIpv4 };
+enum class Field : std::uint32_t { InstanceId, InstanceName, Zone, Region, PrivateIpv4, InstanceType, Count };
 
 enum class Error : std::uint32_t {
     InvalidArgument = 1,

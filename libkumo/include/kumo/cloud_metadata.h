@@ -9,7 +9,8 @@ extern "C" {
 
 typedef enum {
     CloudMetadataInstanceId, CloudMetadataInstanceName, CloudMetadataZone,
-    CloudMetadataRegion, CloudMetadataPrivateIpv4
+    CloudMetadataRegion, CloudMetadataPrivateIpv4,
+    CloudMetadataInstanceType
 } CloudMetadataField;
 
 typedef struct {

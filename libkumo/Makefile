@@ -6,13 +6,15 @@ BUILD ?= build
 LIB := $(BUILD)/libkumo.a
 SOURCES := source/bucket/client.cpp source/bucket/ipc.cpp \
     source/messaging/client.cpp source/messaging/api.cpp \
-    source/vm/client.cpp source/provision/client.cpp \
+    source/vm/client.cpp source/llm/client.cpp source/llm/helpers.cpp source/provision/client.cpp \
     source/sqlite/client.cpp source/sqlite/api.cpp \
     source/secrets/client.cpp source/secrets/api.cpp \
     source/cloud_metadata/client.cpp source/cloud_metadata/api.cpp source/cloud_metadata/aws_signing.cpp \
     source/api_gateway/client.cpp source/api_gateway/api.cpp \
     source/devtools/client.cpp source/log.cpp
 OBJECTS := $(SOURCES:%.cpp=$(BUILD)/%.o)
+
+$(BUILD)/source/llm/helpers.o: CPPFLAGS += -isystem ../vendor/rapidjson/include
 
 CPPFLAGS += -D__SWITCH__ -Iinclude -Iinternal/include -I$(DEVKITPRO)/libnx/include
 CXXFLAGS += -std=gnu++23 -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft \

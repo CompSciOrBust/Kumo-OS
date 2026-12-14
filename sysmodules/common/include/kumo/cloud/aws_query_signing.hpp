@@ -8,11 +8,11 @@
 
 namespace kumo::cloud {
 
-// Signs a form or JSON POST to a regional AWS endpoint's root path.
+// Signs a form or JSON POST to a regional AWS endpoint, using an already canonicalized path.
 inline bool SignRegionalAwsPost(AwsCredentials &credentials, std::string_view host, std::string_view region,
                                 std::string_view service, std::string_view content_type,
                                 std::string_view target, const std::string &body, char (&stamp)[32],
-                                std::string &authorization) {
+                                std::string &authorization, std::string_view canonical_path = "/") {
     u64 wall = 0;
     if (R_FAILED(timeGetCurrentTime(TimeType_NetworkSystemClock, &wall)) || wall < 1577836800 ||
         wall > INT64_MAX)
@@ -40,7 +40,7 @@ inline bool SignRegionalAwsPost(AwsCredentials &credentials, std::string_view ho
         canonical_headers += "x-amz-target:" + std::string(target) + "\n";
         signed_headers += ";x-amz-target";
     }
-    const auto canonical = "POST\n/\n\n" + canonical_headers + "\n" + signed_headers + "\n" + hash;
+    const auto canonical = "POST\n" + std::string(canonical_path) + "\n\n" + canonical_headers + "\n" + signed_headers + "\n" + hash;
     const bool signed_ok =
         cloud_metadata::client::SignAwsV4(credentials.access_key_id, credentials.secret_access_key, stamp,
                                           region, service, canonical, signed_headers, authorization);

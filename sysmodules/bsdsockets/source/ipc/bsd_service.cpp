@@ -24,23 +24,15 @@ namespace kumo::horizon::hznet::ipc {
                 return false;
             }
 
-            Service pm{};
-            if (R_FAILED(smGetService(&pm, "pm:info"))) {
+            if (R_FAILED(pminfoInitialize())) {
                 return false;
             }
 
-            /* Atmosphere pm:info GetProcessInfo returns ProgramLocation and OverrideStatus. */
-            constexpr u32 GetProcessInfo = 65002;
             constexpr u64 SslProgramId = 0x0100000000000024;
-            struct {
-                NcmProgramLocation location;
-                u64 override_keys;
-                u64 override_flags;
-            } info{};
-            const Result result = serviceDispatchInOut(&pm, GetProcessInfo, pid, info);
-            serviceClose(&pm);
-            return R_SUCCEEDED(result) && info.location.program_id == SslProgramId
-                   && info.location.storageID == NcmStorageId_BuiltInSystem;
+            u64 program_id = 0;
+            const Result result = pminfoGetProgramId(&program_id, pid);
+            pminfoExit();
+            return R_SUCCEEDED(result) && program_id == SslProgramId;
         }
 
         /* fd_set as libnx (newlib) lays it out: a bit per descriptor, least significant bit first. */

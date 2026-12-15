@@ -1,0 +1,32 @@
+DEVKITPRO ?= /opt/devkitpro
+LIBKUMO_DIR := ../../libkumo
+LIBKUMO := $(LIBKUMO_DIR)/build/libkumo.a
+CXX := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-g++
+HORIZON_MODULE_KIND := program
+OUT := out/nintendo_nx_arm64_armv8a/release
+TARGET := $(OUT)/creport
+SOURCES := source/main.cpp source/modules.cpp
+
+ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
+CXXFLAGS := $(ARCH) -std=gnu++23 -O2 -g -Wall -Wextra -Werror -fPIE \
+    -fno-exceptions -fno-rtti -D__SWITCH__ -I$(LIBKUMO_DIR)/include -isystem ../../vendor/rapidjson/include -isystem $(DEVKITPRO)/libnx/include
+LDFLAGS := $(ARCH) -specs=$(DEVKITPRO)/libnx/switch.specs -fPIE -Wl,-z,relro,-z,now
+
+.PHONY: all clean
+all: $(TARGET).nso $(TARGET).npdm
+
+$(TARGET).elf: $(SOURCES) source/modules.hpp Makefile.native $(LIBKUMO)
+	@mkdir -p $(OUT)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(SOURCES) $(LIBKUMO) -L$(DEVKITPRO)/libnx/lib -lnx -o $@
+
+$(TARGET).nso: $(TARGET).elf
+	$(DEVKITPRO)/tools/bin/elf2nso $< $@
+
+$(TARGET).npdm: creport.json
+	@mkdir -p $(OUT)
+	$(DEVKITPRO)/tools/bin/npdmtool $< $@
+
+clean:
+	rm -rf $(OUT)
+
+include $(LIBKUMO_DIR)/consumer.mk

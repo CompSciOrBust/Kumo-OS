@@ -21,7 +21,16 @@
     ],
     "service_access": [
         "fsp-srv",
-        "pm:info"
+        "pm:info",
+        "bsd:u",
+        "sfdnsres",
+        "nifm:u",
+        "ssl",
+        "cld:auth",
+        "cld:set",
+        "sec:get",
+        "csrng",
+        "time:u"
     ],
     "kernel_capabilities": [
         {

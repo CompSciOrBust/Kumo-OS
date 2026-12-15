@@ -1,4 +1,5 @@
 #include "packet.hpp"
+#include "cloud_payload.hpp"
 #include "routing.hpp"
 #include <cassert>
 #include <string>
@@ -40,6 +41,34 @@ int main() {
 
   auto invalid = Resolve(config, names, 1);
   assert(invalid.console && !invalid.path[0]);
+
+  config.Parse(R"({"default":{"destinations":["cloud"]},"programs":{
+    "one":{"destinations":["console","file","cloud"]},
+    "two":{"destinations":["file"]}
+  }})");
+  auto cloud = Resolve(config, names, 0);
+  assert(cloud.cloud && !cloud.console && !cloud.path[0]);
+  one = Resolve(config, names, 1);
+  assert(one.cloud && one.console && one.path[0]);
+  two = Resolve(config, names, 2);
+  assert(!two.cloud && !two.console && two.path[0]);
+
+  const CloudEntry entries[] = {{{'a', '\n', 0xff}, 3, false},
+                                {{0xc3, 0xa9}, 2, false}};
+  rapidjson::StringBuffer body;
+  WriteCloudWatchBatch(body, "/horizon/lm", "test-stream", 1797338899000,
+                       std::span<const CloudEntry>(entries, 2));
+  rapidjson::Document batch;
+  assert(!batch.Parse<rapidjson::kParseValidateEncodingFlag>(body.GetString()).HasParseError());
+  assert(Text(batch["logGroupName"]) == "/horizon/lm");
+  assert(Text(batch["logStreamName"]) == "test-stream");
+  assert(!batch.HasMember("sequenceToken"));
+  const auto events = batch["logEvents"].GetArray();
+  assert(events.Size() == 2);
+  assert(events[0]["timestamp"].GetUint64() == 1797338899000);
+  assert(events[1]["timestamp"].GetUint64() == events[0]["timestamp"].GetUint64());
+  assert(Text(events[0]["message"]) == "a\n\xef\xbf\xbd");
+  assert(Text(events[1]["message"]) == "\xc3\xa9");
 
   Parser parser;
   std::string text;

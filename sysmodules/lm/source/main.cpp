@@ -1,3 +1,4 @@
+#include "cloud.hpp"
 #include "packet.hpp"
 #include "routing.hpp"
 #include <algorithm>
@@ -111,7 +112,11 @@ void Output(const Route &route, Bytes data) {
   }
   while (!data.empty()) {
     auto part = data.first(std::min(data.size(), sizeof(Entry::data)));
-    bool fallback = route.path[0] && !Enqueue(route, part);
+    const bool file_queued = route.path[0] && Enqueue(route, part);
+    const bool cloud_queued = route.cloud &&
+        EnqueueCloud(part, !route.console && !route.path[0]);
+    const bool fallback = (route.path[0] && !file_queued) ||
+                          (route.cloud && !cloud_queued && !file_queued);
     if (route.console || fallback)
       svcOutputDebugString(reinterpret_cast<const char *>(part.data()),
                            part.size());
@@ -221,6 +226,7 @@ void Init() {
   if (!config.IsObject())
     return;
   Load("system:/lm/programs.json", names);
+  StartCloud(config);
   mkdir("system:/logs", 0755);
   ueventCreate(&ready, true);
   have_writer = R_SUCCEEDED(threadCreate(&writer, WriteFiles, nullptr, nullptr,

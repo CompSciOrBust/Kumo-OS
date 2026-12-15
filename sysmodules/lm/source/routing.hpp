@@ -10,6 +10,7 @@ namespace lm {
 struct Route {
   bool console = true;
   char path[256]{};
+  bool cloud = false;
 };
 
 using Json = rapidjson::Value;
@@ -51,6 +52,8 @@ inline Route Resolve(const Json &config, const Json &names, uint64_t id) {
     auto dest = Text(value);
     if (dest == "console")
       route.console = true;
+    else if (dest == "cloud")
+      route.cloud = true;
     else if (dest == "file") {
       if (auto file = Field(*rule, "file")) {
         auto path = Text(*file);

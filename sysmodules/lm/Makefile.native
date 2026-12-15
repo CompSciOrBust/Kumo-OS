@@ -1,3 +1,5 @@
+LIBKUMO_DIR := ../../libkumo
+LIBKUMO := $(LIBKUMO_DIR)/build/libkumo.a
 # Independent devkitPro/libnx build for the lm system module.
 DEVKITPRO ?= /opt/devkitpro
 export DEVKITPRO
@@ -10,9 +12,25 @@ BUILD := build/native/$(VARIANT)
 OUT := out/nintendo_nx_arm64_armv8a/$(VARIANT)
 TARGET := $(OUT)/lm
 
+TLS_SOURCE := $(abspath ../../vendor/mbedtls)
+TLS_REVISION := $(shell git -C "$(TLS_SOURCE)" rev-parse --short HEAD 2>/dev/null)
+TLS_NATIVE_BUILD := $(abspath $(BUILD)/crypto)
+TLS_BUILD := $(TLS_NATIVE_BUILD)/mbedtls-$(TLS_REVISION)
+TLS_STAMP := $(TLS_BUILD)/mbedtls.stamp
+TLS_CONFIG := $(abspath ../ssl/include)
+TLS_INCLUDES := -I$(TLS_SOURCE)/include -I$(TLS_SOURCE)/tf-psa-crypto/include \
+    -I$(TLS_SOURCE)/tf-psa-crypto/drivers/builtin/include -I$(TLS_BUILD)/library \
+    -I$(TLS_BUILD)/tf-psa-crypto/include -I$(TLS_CONFIG)
+TLS_FLAGS := -DMBEDTLS_USER_CONFIG_FILE=\"ssl_mbedtls_config.h\" -DTF_PSA_CRYPTO_USER_CONFIG_FILE=\"ssl_psa_config.h\"
+TLS_LIB := $(TLS_BUILD)/tf-psa-crypto/core/libtfpsacrypto.a
+
 SOURCES := $(shell find source ../common/source/ipc -type f \( -name '*.cpp' -o -name '*.c' \) | sort)
 OBJECTS := $(foreach src,$(SOURCES),$(BUILD)/$(subst ../common/,common/,$(src)).o)
-INCLUDES := -isystem ../../vendor/rapidjson/include -I../common/include -I$(DEVKITPRO)/libnx/include
+CLOUD_SOURCES := config_settings credential_secret google_auth google_credentials google_signer google_token
+OBJECTS += $(addprefix $(BUILD)/cloud-,$(addsuffix .o,$(CLOUD_SOURCES)))
+INCLUDES := $(TLS_INCLUDES) $(TLS_FLAGS) -DCURL_STATICLIB \
+    -I$(LIBKUMO_DIR)/include -I$(LIBKUMO_DIR)/internal/include -I../secrets/include \
+    -I../cloud_metadata/include -I$(DEVKITPRO)/portlibs/switch/include -isystem ../../vendor/rapidjson/include -I../common/include -I$(DEVKITPRO)/libnx/include
 OPTIMIZATION := $(if $(filter release,$(VARIANT)),-O2,-Os)
 COMMON_FLAGS := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft $(OPTIMIZATION) -g \
     -Wall -Wextra -Werror -Wno-missing-field-initializers -fPIE -ffunction-sections -fdata-sections \
@@ -33,9 +51,18 @@ $(TARGET).npdm: lm.json
 	$(DEVKITPRO)/tools/bin/npdmtool $< $@
 
 
-$(TARGET).elf: $(OBJECTS)
+$(TLS_STAMP): ../ssl/Makefile.native $(wildcard ../ssl/include/*.h)
+	$(MAKE) -C ../ssl -f Makefile.native DEVKITPRO="$(DEVKITPRO)" BUILD="$(TLS_NATIVE_BUILD)" "$@"
+
+$(BUILD)/source/cloud.cpp.o: $(TLS_STAMP)
+$(BUILD)/cloud-%.o: ../common/cloud/%.cpp $(TLS_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(TARGET).elf: $(OBJECTS) $(TLS_STAMP) $(LIBKUMO)
 	@mkdir -p $(OUT)
-	$(CXX) $(LDFLAGS) $(OBJECTS) -L$(DEVKITPRO)/libnx/lib -lnx -o $@
+	$(CXX) $(LDFLAGS) $(OBJECTS) $(TLS_BUILD)/library/libmbedx509.a $(TLS_LIB) $(LIBKUMO) \
+	    -L$(DEVKITPRO)/portlibs/switch/lib -lcurl -lz -L$(DEVKITPRO)/libnx/lib -lnx -o $@
 
 define compile_source
 $(BUILD)/$(subst ../common/,common/,$(1)).o: $(1)
@@ -47,3 +74,5 @@ $(foreach src,$(SOURCES),$(eval $(call compile_source,$(src))))
 -include $(OBJECTS:.o=.d)
 clean:
 	rm -rf $(BUILD) $(OUT)
+
+include $(LIBKUMO_DIR)/consumer.mk

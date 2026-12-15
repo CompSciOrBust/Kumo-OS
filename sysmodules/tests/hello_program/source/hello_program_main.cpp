@@ -122,7 +122,10 @@ extern "C" {
     void __libnx_exit(int) { svcExitProcess(); }
 }
 
-int main(int, char **) {
+int main(int argc, char **argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--pm-test-crash") == 0)
+        svcBreak(BreakReason_Panic, 0, 0);
+
     constexpr char before_init[] = "hello_program: logging before logInit\n";
     logWrite(before_init, sizeof(before_init) - 1);
     const bool lm_available = logInit();

@@ -31,9 +31,42 @@ namespace {
             ::svcOutputDebugString(buf, std::min<size_t>(len, sizeof(buf) - 1));
         }
 
-        Result Launch(u64 *out_process_id, u64 program_id) {
+        Result Launch(u64 *out_process_id, u64 program_id, u32 flags = 0) {
             const ::NcmProgramLocation location = { .program_id = program_id, .storageID = NcmStorageId_BuiltInSystem };
-            return ::pmshellLaunchProgram(0, std::addressof(location), out_process_id);
+            return ::pmshellLaunchProgram(flags, std::addressof(location), out_process_id);
+        }
+
+        bool CheckLifecycle() {
+            if (R_FAILED(pminfoInitialize()))
+                return false;
+            kumo::ScopeExit close_info([] { pminfoExit(); });
+            if (R_FAILED(pmdmntInitialize()))
+                return false;
+            kumo::ScopeExit close_debug([] { pmdmntExit(); });
+            Event event{};
+            if (R_FAILED(pmshellGetProcessEventHandle(&event)))
+                return false;
+            kumo::ScopeExit close_event([&] { eventClose(&event); });
+
+            for (int run = 0; run < 2; ++run) {
+                u64 pid = 0;
+                if (R_FAILED(Launch(&pid, TestProgramId, PmLaunchFlag_StartSuspended | PmLaunchFlag_SignalOnExit)))
+                    return false;
+                u64 program_id = 0;
+                if (R_FAILED(pminfoGetProgramId(&program_id, pid)) || program_id != TestProgramId)
+                    return false;
+                if (R_FAILED(pmdmntStartProcess(pid)))
+                    return false;
+                if (R_FAILED(eventWait(&event, 10'000'000'000ULL)))
+                    return false;
+                PmProcessEventInfo info{};
+                if (R_FAILED(pmshellGetProcessEventInfo(&info)) ||
+                    info.event != PmProcessEvent_Exit || info.process_id != pid)
+                    return false;
+                if (R_SUCCEEDED(pminfoGetProgramId(&program_id, pid)))
+                    return false;
+            }
+            return true;
         }
 
     }
@@ -51,6 +84,10 @@ namespace {
 
             rc = Launch(std::addressof(process_id), MissingProgramId);
             Log("[launch_test] %s: launching a program that is not installed fails (rc=0x%x)\n", R_FAILED(rc) ? "PASS" : "FAIL", rc);
+
+            const bool lifecycle = CheckLifecycle();
+            Log("[launch_test] %s: suspended launch, program lookup, start, exit, and relaunch\n",
+                lifecycle ? "PASS" : "FAIL");
         }
 
         Log("[launch_test] done\n");

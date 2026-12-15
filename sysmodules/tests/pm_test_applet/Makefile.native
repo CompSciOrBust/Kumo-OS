@@ -1,0 +1,4 @@
+HORIZON_MODULE_KIND := program
+PROGRAM := pm_test_applet
+SOURCE := ../pm_test_app/source/main.cpp
+include ../pm_test_app/Makefile.native

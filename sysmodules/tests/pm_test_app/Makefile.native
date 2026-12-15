@@ -1,0 +1,28 @@
+DEVKITPRO ?= /opt/devkitpro
+CXX := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-g++
+HORIZON_MODULE_KIND := program
+OUT := out/nintendo_nx_arm64_armv8a/release
+BUILD := build/native/release
+PROGRAM ?= pm_test_app
+SOURCE ?= source/main.cpp
+ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
+
+.PHONY: all clean
+all: $(OUT)/$(PROGRAM).nso $(OUT)/$(PROGRAM).npdm
+
+$(OUT)/$(PROGRAM).nso: $(BUILD)/$(PROGRAM).elf
+	@mkdir -p $(OUT)
+	$(DEVKITPRO)/tools/bin/elf2nso $< $@
+
+$(OUT)/$(PROGRAM).npdm: $(PROGRAM).json
+	@mkdir -p $(OUT)
+	$(DEVKITPRO)/tools/bin/npdmtool $< $@
+
+$(BUILD)/$(PROGRAM).elf: $(SOURCE)
+	@mkdir -p $(BUILD)
+	$(CXX) $(ARCH) -Wall -Wextra -Werror -Wno-missing-field-initializers -O2 -fPIE -fno-exceptions -fno-rtti \
+	    -I$(DEVKITPRO)/libnx/include -specs=$(DEVKITPRO)/libnx/switch.specs $< \
+	    -L$(DEVKITPRO)/libnx/lib -lnx -o $@
+
+clean:
+	rm -rf $(BUILD) $(OUT)
